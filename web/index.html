@@ -4,6 +4,16 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Hidden Queen Chess — 3D Warrior Battle</title>
+  <meta name="description" content="Play Hidden Queen Chess in 3D: secretly crown a pawn as your Hidden Queen and wage realistic warrior duels across an animated battleground." />
+  <meta name="theme-color" content="#11141c" />
+  <link rel="icon" type="image/svg+xml" href="/static/brand-logo.svg" />
+  <link rel="alternate icon" type="image/x-icon" href="/favicon.ico" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Hidden Queen Chess — 3D Warrior Battle" />
+  <meta property="og:description" content="Secretly disguise a pawn as a Hidden Queen, then command armored 3D warriors with realistic combat duels." />
+  <meta property="og:image" content="/static/apple-touch-icon.png" />
+  <meta name="twitter:card" content="summary" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@600;700&display=swap" rel="stylesheet" />
@@ -26,9 +36,9 @@
       <div class="mobile-top-meta">
         <div class="mobile-brand-row">
           <div class="brand-compact">
-            <span class="crown-icon" aria-hidden="true">&#9813;</span>
+            <img src="/static/brand-logo.svg" class="brand-logo mobile-brand-logo" alt="Hidden Queen Crest" />
             <div>
-              <h1>HIDDEN QUEEN 3D</h1>
+              <h1>HIDDEN QUEEN</h1>
               <span id="engineBadgeMobile" class="engine-sub">Stockfish 19 • Medium</span>
             </div>
           </div>
@@ -77,6 +87,18 @@
             <div id="duelVignette" class="duel-vignette"></div>
             <div id="calloutLayer" class="callout-layer"></div>
             <div id="pieceTooltip" class="piece-tooltip hidden"></div>
+
+            <!-- Unobtrusive Opening Hidden Queen Selection Prompt -->
+            <div id="hqPromptCard" class="hq-prompt-card hidden" role="status" aria-live="polite">
+              <div class="hq-prompt-icon">
+                <img src="/static/brand-logo.svg" alt="" />
+              </div>
+              <div class="hq-prompt-copy">
+                <strong id="hqPromptTitle">Choose Your Hidden Queen Pawn</strong>
+                <span id="hqPromptSub">Tap any glowing gold pawn on Rank 2 to disguise your Secret Queen.</span>
+              </div>
+              <button id="btnPromptAutoHq" class="pill-btn accent-gold-btn hq-prompt-btn" type="button">Auto-Pick</button>
+            </div>
 
             <!-- Promotion Modal -->
             <div id="promotionModal" class="board-modal hidden" role="dialog" aria-modal="true" aria-label="Promote Pawn">
@@ -132,6 +154,8 @@
         </div>
 
         <div class="mobile-quickbar">
+          <button id="btnPrevMoveMobile" class="control-btn nav-arrow-mobile" title="Previous Move" aria-label="Previous Move">&#9664;</button>
+          <button id="btnNextMoveMobile" class="control-btn nav-arrow-mobile" title="Next Move" aria-label="Next Move">&#9654;</button>
           <button id="btnUndoMobile" class="control-btn">Undo</button>
           <button id="btnAutoHqMobile" class="control-btn accent-gold-btn">Auto HQ</button>
           <button id="btnFlipMobile" class="control-btn">Flip</button>
@@ -143,7 +167,13 @@
       <aside id="commandPanel" class="command-panel">
         <div class="panel-header desktop-only">
           <div class="panel-title-row">
-            <h2>HIDDEN QUEEN 3D</h2>
+            <div class="brand-lockup">
+              <img src="/static/brand-logo.svg" class="brand-logo desktop-brand-logo" alt="Hidden Queen Crest" />
+              <div class="brand-text">
+                <h2>HIDDEN QUEEN</h2>
+                <span class="brand-tag">WARRIOR CHESS ARENA</span>
+              </div>
+            </div>
             <button id="btnSoundDesktop" class="icon-btn" title="Toggle Sound" aria-label="Toggle Sound">&#128266;</button>
           </div>
           <p id="engineBadgeDesktop" class="engine-sub">Stockfish 19 • Medium (Club Player)</p>
@@ -163,7 +193,14 @@
         <div class="panel-card move-log-card">
           <div class="card-header compact-header">
             <span>Battle Log</span>
-            <span id="moveCountBadge" class="count-badge">0 moves</span>
+            <div class="log-header-right">
+              <div class="history-nav" role="group" aria-label="Move History Navigation">
+                <button id="btnPrevMove" class="nav-arrow-btn" title="Previous Move (Left Arrow)" aria-label="Previous Move">&#9664;</button>
+                <button id="btnNextMove" class="nav-arrow-btn" title="Next Move (Right Arrow)" aria-label="Next Move">&#9654;</button>
+                <button id="btnLiveMove" class="nav-live-btn hidden" title="Return to Latest Move">Live</button>
+              </div>
+              <span id="moveCountBadge" class="count-badge">0 moves</span>
+            </div>
           </div>
           <div id="moveLogList" class="move-log-list">
             <div class="empty-log">No moves yet. Choose your Hidden Queen!</div>

@@ -2,7 +2,7 @@
 Integration tests for the Hidden Queen Chess FastAPI web backend.
 """
 from fastapi.testclient import TestClient
-from web_app import app
+from web_app import app, SESSIONS
 
 client = TestClient(app)
 
@@ -26,6 +26,11 @@ def test_web_warrior_assets_served():
     assert res_3d.status_code == 200
     res_three = client.get("/static/vendor/three.module.min.js")
     assert res_three.status_code == 200
+
+    assert client.get("/favicon.svg").status_code == 200
+    assert client.get("/favicon.ico").status_code == 200
+    assert client.get("/static/brand-logo.svg").status_code == 200
+    assert client.get("/static/apple-touch-icon.png").status_code == 200
 
 
 def test_web_full_game_flow_and_hq_reveal():
@@ -92,6 +97,97 @@ def test_web_check_event_metadata():
     assert ev["is_check"] is True
     assert ev["check_king_sq"] == [0, 4]
     assert ev["is_checkmate"] is False
+
+
+def test_web_checkmate_event_metadata():
+    res = client.post("/api/game/new", json={"mode": "pvp", "difficulty": "medium"})
+    sid = res.json()["session_id"]
+    client.post("/api/game/select-hq", json={"session_id": sid, "square": [6, 0]})
+    client.post("/api/game/select-hq", json={"session_id": sid, "square": [1, 0]})
+
+    for f, t in [
+        ([6, 4], [4, 4]),
+        ([1, 4], [3, 4]),
+        ([7, 3], [3, 7]),
+        ([0, 1], [2, 2]),
+        ([7, 5], [4, 2]),
+        ([0, 6], [2, 5]),
+    ]:
+        assert client.post("/api/game/move", json={"session_id": sid, "from_sq": f, "to_sq": t}).status_code == 200
+
+    mate = client.post("/api/game/move", json={"session_id": sid, "from_sq": [3, 7], "to_sq": [1, 5]})
+    assert mate.status_code == 200
+    data = mate.json()
+    assert data["state"] == "GAME_OVER"
+    ev = data["last_move_event"]
+    assert ev["is_capture"] is True
+    assert ev["is_check"] is True
+    assert ev["is_checkmate"] is True
+    assert ev["check_king_sq"] == [0, 4]
+
+
+def test_web_timeline_history_and_undo():
+    res = client.post("/api/game/new", json={"mode": "pvp", "difficulty": "medium"})
+    sid = res.json()["session_id"]
+    client.post("/api/game/select-hq", json={"session_id": sid, "square": [6, 0]})
+    start = client.post("/api/game/select-hq", json={"session_id": sid, "square": [1, 0]}).json()
+    assert len(start["timeline"]) == 1
+    assert start["timeline"][0]["ply"] == 0
+
+    m1 = client.post("/api/game/move", json={"session_id": sid, "from_sq": [6, 4], "to_sq": [4, 4]}).json()
+    m2 = client.post("/api/game/move", json={"session_id": sid, "from_sq": [1, 4], "to_sq": [3, 4]}).json()
+    assert len(m2["timeline"]) == 3
+    assert m2["timeline"][1]["last_move_squares"] == [[6, 4], [4, 4]]
+    assert m2["timeline"][2]["last_move_squares"] == [[1, 4], [3, 4]]
+    assert m2["timeline"][0]["grid"][6][4]["display_type"] == "pawn"
+    assert m2["timeline"][1]["grid"][6][4] is None
+
+    undone = client.post("/api/game/undo", json={"session_id": sid}).json()
+    assert len(undone["timeline"]) == 2
+    assert undone["timeline"][-1]["ply"] == 1
+
+
+def test_web_cold_start_session_recovery():
+    res = client.post("/api/game/new", json={"mode": "pvp", "difficulty": "medium"}).json()
+    sid = res["session_id"]
+    tok = res["session_token"]
+
+    # Simulate serverless cold start between requests
+    SESSIONS.clear()
+    hq1 = client.post(
+        "/api/game/select-hq",
+        json={"session_id": sid, "square": [6, 4]},
+        headers={"X-Session-Token": tok},
+    )
+    assert hq1.status_code == 200
+    tok = hq1.json()["session_token"]
+
+    SESSIONS.clear()
+    hq2 = client.post(
+        "/api/game/select-hq",
+        json={"session_id": sid, "square": [1, 3]},
+        headers={"X-Session-Token": tok},
+    )
+    assert hq2.status_code == 200
+    tok = hq2.json()["session_token"]
+
+    SESSIONS.clear()
+    m1 = client.post(
+        "/api/game/move",
+        json={"session_id": sid, "from_sq": [6, 4], "to_sq": [4, 4]},
+        headers={"X-Session-Token": tok},
+    )
+    assert m1.status_code == 200
+    assert m1.json()["timeline"][-1]["last_move_squares"] == [[6, 4], [4, 4]]
+
+    SESSIONS.clear()
+    undo_res = client.post(
+        "/api/game/undo",
+        json={"session_id": sid},
+        headers={"X-Session-Token": m1.json()["session_token"]},
+    )
+    assert undo_res.status_code == 200
+    assert len(undo_res.json()["timeline"]) == 1
 
 
 def test_web_resign_and_offer_draw():

@@ -3,11 +3,16 @@ FastAPI web server for Hidden Queen Chess (Responsive Web Edition).
 Exposes the Python chess_engine and Stockfish/Minimax AI over a clean JSON API
 and serves the responsive warrior-battle web UI and assets.
 """
+import base64
+import hashlib
+import hmac
+import json
 import os
 import random
 import uuid
+import zlib
 from typing import Dict, List, Optional, Tuple
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -38,6 +43,9 @@ class GameSession:
         self.game_over_reason: Optional[str] = None
         self.white_hq_square: Optional[Tuple[int, int]] = None
         self.black_hq_square: Optional[Tuple[int, int]] = None
+        self.white_hq_id: Optional[str] = None
+        self.black_hq_id: Optional[str] = None
+        self.timeline: List[dict] = [self._make_snapshot()]
 
     def reset(self):
         self.board = Board()
@@ -45,8 +53,11 @@ class GameSession:
         self.game_over_reason = None
         self.white_hq_square = None
         self.black_hq_square = None
+        self.white_hq_id = None
+        self.black_hq_id = None
+        self.timeline = [self._make_snapshot()]
 
-    def serialize(self, last_move_event: Optional[dict] = None, banner: Optional[dict] = None) -> dict:
+    def _serialize_grid(self) -> list:
         grid_data = []
         for r in range(8):
             row_data = []
@@ -69,6 +80,31 @@ class GameSession:
                         "show_hq_badge": show_hq_badge,
                     })
             grid_data.append(row_data)
+        return grid_data
+
+    def _make_snapshot(self) -> dict:
+        last_move_squares = None
+        if self.board.move_history:
+            lm, _ = self.board.move_history[-1]
+            last_move_squares = [list(lm.from_sq), list(lm.to_sq)]
+
+        king_in_check_sq = None
+        if self.board.is_in_check(self.board.turn):
+            ksq = self.board.find_king(self.board.turn)
+            if ksq:
+                king_in_check_sq = list(ksq)
+
+        return {
+            "ply": len(self.board.move_history),
+            "turn": self.board.turn,
+            "grid": self._serialize_grid(),
+            "last_move_squares": last_move_squares,
+            "king_in_check_sq": king_in_check_sq,
+            "san": self.board.move_history[-1][0].san if self.board.move_history else None,
+        }
+
+    def serialize(self, last_move_event: Optional[dict] = None, banner: Optional[dict] = None) -> dict:
+        grid_data = self._serialize_grid()
 
         legal_moves_data = []
         if self.state == "PLAYING":
@@ -105,8 +141,12 @@ class GameSession:
             if ksq:
                 king_in_check_sq = list(ksq)
 
+        if not self.timeline:
+            self.timeline = [self._make_snapshot()]
+
         return {
             "session_id": self.session_id,
+            "session_token": encode_session_token(self),
             "state": self.state,
             "turn": self.board.turn,
             "game_mode": self.game_mode,
@@ -116,6 +156,7 @@ class GameSession:
             "grid": grid_data,
             "legal_moves": legal_moves_data,
             "move_history": history_pairs,
+            "timeline": self.timeline,
             "last_move_squares": last_move_squares,
             "king_in_check_sq": king_in_check_sq,
             "game_over_reason": self.game_over_reason,
@@ -124,11 +165,113 @@ class GameSession:
         }
 
 
-# Session store with simple capacity cap
+# Session store with capacity cap + stateless signed token recovery for serverless deployments
 SESSIONS: Dict[str, GameSession] = {}
 MAX_SESSIONS = 200
+SESSION_SECRET = os.environ.get("SESSION_SECRET", "hq-chess-serverless-hmac-key-2026").encode("utf-8")
 
 
+def encode_session_token(sess: GameSession) -> str:
+    """Encode complete game state into a compact, HMAC-signed stateless token."""
+    moves_list = [
+        [m.from_sq[0], m.from_sq[1], m.to_sq[0], m.to_sq[1], m.promotion_choice]
+        for m, _ in sess.board.move_history
+    ]
+    payload = {
+        "sid": sess.session_id,
+        "m": sess.game_mode,
+        "d": sess.difficulty,
+        "st": sess.state,
+        "whq": sess.white_hq_id,
+        "bhq": sess.black_hq_id,
+        "mv": moves_list,
+        "r": sess.game_over_reason,
+    }
+    raw = zlib.compress(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+    b64 = base64.urlsafe_b64encode(raw).decode("ascii")
+    sig = hmac.new(SESSION_SECRET, b64.encode("ascii"), hashlib.sha256).hexdigest()[:24]
+    return f"{b64}.{sig}"
+
+
+def decode_session_payload(token: Optional[str]) -> Optional[dict]:
+    if not token or "." not in token:
+        return None
+    b64, sig = token.rsplit(".", 1)
+    expected = hmac.new(SESSION_SECRET, b64.encode("ascii"), hashlib.sha256).hexdigest()[:24]
+    if not hmac.compare_digest(sig, expected):
+        return None
+    try:
+        raw = zlib.decompress(base64.urlsafe_b64decode(b64.encode("ascii")))
+        data = json.loads(raw.decode("utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def reconstruct_session_from_payload(payload: dict) -> Optional[GameSession]:
+    sid = payload.get("sid")
+    if not sid:
+        return None
+    sess = GameSession(sid, mode=payload.get("m", "ai"), difficulty=payload.get("d", "medium"))
+    whq = payload.get("whq")
+    bhq = payload.get("bhq")
+    if whq:
+        sess.white_hq_id = whq
+        sess.board.set_hidden_queen("white", whq)
+    if bhq:
+        sess.black_hq_id = bhq
+        sess.board.set_hidden_queen("black", bhq)
+    sess.timeline = [sess._make_snapshot()]
+
+    for mv in payload.get("mv") or []:
+        if not isinstance(mv, list) or len(mv) < 4:
+            return None
+        from_sq = (mv[0], mv[1])
+        to_sq = (mv[2], mv[3])
+        promo = mv[4] if len(mv) > 4 else None
+        legal = sess.board.get_legal_moves()
+        match = next(
+            (m for m in legal if m.from_sq == from_sq and m.to_sq == to_sq and (promo is None or m.promotion_choice == promo)),
+            None,
+        )
+        if not match:
+            return None
+        sess.board.make_move(match)
+        sess.timeline.append(sess._make_snapshot())
+
+    sess.state = payload.get("st", "PLAYING")
+    sess.game_over_reason = payload.get("r")
+    if len(SESSIONS) >= MAX_SESSIONS:
+        oldest_key = next(iter(SESSIONS))
+        SESSIONS.pop(oldest_key, None)
+    SESSIONS[sid] = sess
+    return sess
+
+
+def resolve_session(session_id: str, request: Optional[Request] = None) -> GameSession:
+    token = request.headers.get("x-session-token") if request else None
+    payload = decode_session_payload(token)
+    sess = SESSIONS.get(session_id)
+
+    if payload and payload.get("sid") == session_id:
+        if sess is None or (
+            len(payload.get("mv") or []) != len(sess.board.move_history)
+            or payload.get("st") != sess.state
+            or payload.get("whq") != sess.white_hq_id
+            or payload.get("bhq") != sess.black_hq_id
+            or payload.get("m") != sess.game_mode
+            or payload.get("d") != sess.difficulty
+        ):
+            restored = reconstruct_session_from_payload(payload)
+            if restored is not None:
+                return restored
+
+    if sess is not None:
+        return sess
+    raise HTTPException(status_code=404, detail="Session not found")
+
+
+# Preserve simple capacity cap helper
 def get_or_create_session(session_id: Optional[str], mode: str = "ai", difficulty: str = "medium") -> GameSession:
     if session_id and session_id in SESSIONS:
         return SESSIONS[session_id]
@@ -186,6 +329,7 @@ def build_move_event(move: Move, board_after: Board) -> dict:
 def apply_move_to_session(sess: GameSession, move: Move) -> dict:
     event = build_move_event(move, sess.board)
     sess.board.make_move(move)
+    sess.timeline.append(sess._make_snapshot())
     is_check = sess.board.is_in_check(sess.board.turn)
     event["is_check"] = is_check
     event["check_king_sq"] = None
@@ -256,6 +400,16 @@ def serve_index():
     return FileResponse(os.path.join(WEB_DIR, "index.html"))
 
 
+@app.get("/favicon.ico")
+def serve_favicon_ico():
+    return FileResponse(os.path.join(WEB_DIR, "favicon.ico"), media_type="image/x-icon")
+
+
+@app.get("/favicon.svg")
+def serve_favicon_svg():
+    return FileResponse(os.path.join(WEB_DIR, "favicon.svg"), media_type="image/svg+xml")
+
+
 @app.get("/api/health")
 def health():
     probe = ChessAI(color="black", difficulty="medium")
@@ -280,10 +434,8 @@ def new_game(req: NewGameRequest):
 
 
 @app.post("/api/game/select-hq")
-def select_hq(req: SelectHQRequest):
-    sess = SESSIONS.get(req.session_id)
-    if not sess:
-        raise HTTPException(status_code=404, detail="Session not found")
+def select_hq(req: SelectHQRequest, request: Request):
+    sess = resolve_session(req.session_id, request)
 
     if sess.state not in ("SELECT_WHITE_HQ", "SELECT_BLACK_HQ"):
         raise HTTPException(status_code=400, detail="Not in Hidden Queen selection phase")
@@ -304,33 +456,39 @@ def select_hq(req: SelectHQRequest):
 
     pawn_id = f"{active_color}-pawn-{col + 1}"
     sess.board.set_hidden_queen(active_color, pawn_id)
+    if active_color == "white":
+        sess.white_hq_id = pawn_id
+    else:
+        sess.black_hq_id = pawn_id
     alg = square_to_algebraic(expected_row, col)
 
     if active_color == "white":
         if sess.game_mode == "ai":
             ai_pawn = sess.ai.choose_hidden_queen_pawn(sess.board)
             sess.board.set_hidden_queen("black", ai_pawn)
+            sess.black_hq_id = ai_pawn
             sess.state = "PLAYING"
+            sess.timeline = [sess._make_snapshot()]
             return sess.serialize(
                 banner={"text": f"Hidden Queen: {alg.upper()} • Battle Started! White to move.", "tone": "gold"}
             )
         else:
             sess.state = "SELECT_BLACK_HQ"
+            sess.timeline = [sess._make_snapshot()]
             return sess.serialize(
                 banner={"text": "Black (Player 2): Tap any Black pawn for your Hidden Queen!", "tone": "gold"}
             )
     else:
         sess.state = "PLAYING"
+        sess.timeline = [sess._make_snapshot()]
         return sess.serialize(
             banner={"text": "Both Hidden Queens ready! White to move.", "tone": "gold"}
         )
 
 
 @app.post("/api/game/move")
-def make_player_move(req: MoveRequest):
-    sess = SESSIONS.get(req.session_id)
-    if not sess:
-        raise HTTPException(status_code=404, detail="Session not found")
+def make_player_move(req: MoveRequest, request: Request):
+    sess = resolve_session(req.session_id, request)
     if sess.state != "PLAYING":
         raise HTTPException(status_code=400, detail="Game is not in playing state")
 
@@ -352,10 +510,8 @@ def make_player_move(req: MoveRequest):
 
 
 @app.post("/api/game/ai-move")
-def make_ai_move(req: SessionActionRequest):
-    sess = SESSIONS.get(req.session_id)
-    if not sess:
-        raise HTTPException(status_code=404, detail="Session not found")
+def make_ai_move(req: SessionActionRequest, request: Request):
+    sess = resolve_session(req.session_id, request)
     if sess.state != "PLAYING" or sess.game_mode != "ai" or sess.board.turn != "black":
         return sess.serialize()
 
@@ -371,10 +527,8 @@ def make_ai_move(req: SessionActionRequest):
 
 
 @app.post("/api/game/undo")
-def undo_move(req: SessionActionRequest):
-    sess = SESSIONS.get(req.session_id)
-    if not sess:
-        raise HTTPException(status_code=404, detail="Session not found")
+def undo_move(req: SessionActionRequest, request: Request):
+    sess = resolve_session(req.session_id, request)
     if sess.state not in ("PLAYING", "GAME_OVER"):
         return sess.serialize()
 
@@ -384,16 +538,15 @@ def undo_move(req: SessionActionRequest):
     elif len(sess.board.move_history) >= 1:
         sess.board.undo_move()
 
+    sess.timeline = sess.timeline[: len(sess.board.move_history) + 1]
     sess.state = "PLAYING"
     sess.game_over_reason = None
     return sess.serialize(banner={"text": "Move Undone", "tone": "blue"})
 
 
 @app.post("/api/game/settings")
-def update_settings(req: SettingsRequest):
-    sess = SESSIONS.get(req.session_id)
-    if not sess:
-        raise HTTPException(status_code=404, detail="Session not found")
+def update_settings(req: SettingsRequest, request: Request):
+    sess = resolve_session(req.session_id, request)
 
     banner = None
     if req.difficulty and req.difficulty in DIFFICULTY_LEVELS:
@@ -411,10 +564,8 @@ def update_settings(req: SettingsRequest):
 
 
 @app.post("/api/game/resign")
-def resign_game(req: ResignRequest):
-    sess = SESSIONS.get(req.session_id)
-    if not sess:
-        raise HTTPException(status_code=404, detail="Session not found")
+def resign_game(req: ResignRequest, request: Request):
+    sess = resolve_session(req.session_id, request)
     if sess.state == "GAME_OVER":
         return sess.serialize()
 
@@ -429,10 +580,8 @@ def resign_game(req: ResignRequest):
 
 
 @app.post("/api/game/offer-draw")
-def offer_draw(req: OfferDrawRequest):
-    sess = SESSIONS.get(req.session_id)
-    if not sess:
-        raise HTTPException(status_code=404, detail="Session not found")
+def offer_draw(req: OfferDrawRequest, request: Request):
+    sess = resolve_session(req.session_id, request)
     if sess.state != "PLAYING":
         raise HTTPException(status_code=400, detail="Can only offer draw during active play")
 

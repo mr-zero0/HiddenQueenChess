@@ -276,7 +276,7 @@ export class Arena3D {
     this.camera.position.set(0, 8.2, 8.6);
 
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2.25));
     this.renderer.setSize(w, h);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -315,6 +315,8 @@ export class Arena3D {
     this.scene.add(this.highlightGroup);
     this.hqPulseMeshes = [];
     this.targetPulseMeshes = [];
+    this.hqCandidateRank = -1;
+    this.hqHoverCol = -1;
 
     this.vfxGroup = new THREE.Group();
     this.scene.add(this.vfxGroup);
@@ -661,7 +663,7 @@ export class Arena3D {
       transparent: true,
     });
     const trailMat = new THREE.MeshBasicMaterial({
-      color: isWhite ? 0xfff3c4 : 0xff6b4a,
+      color: 0xe2e8f0,
       transparent: true,
       opacity: 0.0,
       side: THREE.DoubleSide,
@@ -677,6 +679,15 @@ export class Arena3D {
     const duelGearGroup = new THREE.Group();
     duelGearGroup.visible = false;
     duelGearGroup.add(cloakMesh);
+
+    // 3D Sculpted Torso Cuirass & Armored Belt for Volumetric 3/4 Stance Depth
+    const armorChest = new THREE.Mesh(new THREE.CylinderGeometry(w * 0.20, w * 0.16, h * 0.34, 8), darkSteelMat);
+    armorChest.scale.set(1.1, 1.0, 0.45);
+    armorChest.position.set(0, h * 0.48, 0.01);
+    const armorBelt = new THREE.Mesh(new THREE.CylinderGeometry(w * 0.17, w * 0.18, h * 0.08, 8), trimMat);
+    armorBelt.scale.set(1.1, 1.0, 0.48);
+    armorBelt.position.set(0, h * 0.32, 0.015);
+    duelGearGroup.add(armorChest, armorBelt);
 
     // Armored Sword/Weapon Arm pivoting at Shoulder
     const swordArm = new THREE.Group();
@@ -1002,6 +1013,22 @@ export class Arena3D {
     bb.rotation.y = Math.atan2(dx, dz);
   }
 
+  orientStandeeForCombat(mesh, opponentPos, turnWeight = 0.46) {
+    const bb = mesh?.userData?.billboardGroup;
+    if (!bb) return;
+    const camAng = Math.atan2(this.camera.position.x - mesh.position.x, this.camera.position.z - mesh.position.z);
+    if (!opponentPos) {
+      bb.rotation.y = camAng;
+      return;
+    }
+    const oppAng = Math.atan2(opponentPos.x - mesh.position.x, opponentPos.z - mesh.position.z);
+    let diff = oppAng - camAng;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    const clampedDiff = Math.max(-0.56, Math.min(0.56, diff));
+    bb.rotation.y = camAng + clampedDiff * turnWeight;
+  }
+
   getIdealCameraPosition(preset = this.cameraPreset) {
     const w = Math.max(1, this.container.clientWidth);
     const h = Math.max(1, this.container.clientHeight);
@@ -1099,17 +1126,116 @@ export class Arena3D {
 
   bindPointerEvents() {
     const dom = this.renderer.domElement;
+    this.dragPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.35);
+    this.dragIntersect = new THREE.Vector3();
+    this.dragCandidate = null;
+    this.dragActive = null;
+
+    this.dragHoverRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.32, 0.45, 28),
+      new THREE.MeshBasicMaterial({ color: 0xf1c40f, transparent: true, opacity: 0.88, side: THREE.DoubleSide, depthWrite: false })
+    );
+    this.dragHoverRing.rotation.x = -Math.PI / 2;
+    this.dragHoverRing.visible = false;
+    this.scene.add(this.dragHoverRing);
+
+    const endDragToSquare = (e) => {
+      if (!this.dragActive) return;
+      const { fromSq, mesh } = this.dragActive;
+      const origW = this.sqToWorld(fromSq.row, fromSq.col);
+      this.dragActive = null;
+      this.dragCandidate = null;
+      this.dragHoverRing.visible = false;
+      if (mesh) {
+        mesh.position.set(origW.x, 0.03, origW.z);
+        mesh.scale.set(1, 1, 1);
+      }
+      dom.style.cursor = 'default';
+      if (e.pointerId !== undefined && dom.hasPointerCapture?.(e.pointerId)) {
+        try { dom.releasePointerCapture(e.pointerId); } catch (_) {}
+      }
+
+      let dropSq = this.raycastSquare(e);
+      if (!dropSq && mesh) {
+        const rect = dom.getBoundingClientRect();
+        this.pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+        this.pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+        this.raycaster.setFromCamera(this.pointer, this.camera);
+        if (this.raycaster.ray.intersectPlane(this.dragPlane, this.dragIntersect)) {
+          const col = Math.round(this.dragIntersect.x + 3.5);
+          const row = Math.round(this.dragIntersect.z + 3.5);
+          if (row >= 0 && row < 8 && col >= 0 && col < 8) dropSq = { row, col };
+        }
+      }
+      if (dropSq && this.callbacks.onDragDrop) {
+        this.callbacks.onDragDrop(fromSq, dropSq);
+      }
+    };
+
     dom.addEventListener('pointerdown', (e) => {
+      if (e.button !== undefined && e.button !== 0 && e.pointerType === 'mouse') return;
       this.pointerDownPos = { x: e.clientX, y: e.clientY };
+      this.dragCandidate = this.raycastSquare(e);
+      this.dragActive = null;
     });
 
     dom.addEventListener('pointermove', (e) => {
+      if (this.dragCandidate && !this.dragActive && this.pointerDownPos) {
+        const dist = Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y);
+        if (dist > 7 && this.callbacks.canDragSquare?.(this.dragCandidate.row, this.dragCandidate.col)) {
+          const key = `${this.dragCandidate.row},${this.dragCandidate.col}`;
+          const mesh = this.pieceMeshes.get(key);
+          if (mesh) {
+            this.dragActive = { fromSq: this.dragCandidate, mesh };
+            if (e.pointerId !== undefined && dom.setPointerCapture) {
+              try { dom.setPointerCapture(e.pointerId); } catch (_) {}
+            }
+            if (this.callbacks.onDragStart) {
+              this.callbacks.onDragStart(this.dragCandidate.row, this.dragCandidate.col);
+            }
+          }
+        }
+      }
+
+      if (this.dragActive) {
+        const rect = dom.getBoundingClientRect();
+        this.pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+        this.pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+        this.raycaster.setFromCamera(this.pointer, this.camera);
+        if (this.raycaster.ray.intersectPlane(this.dragPlane, this.dragIntersect)) {
+          const cx = Math.max(-3.85, Math.min(3.85, this.dragIntersect.x));
+          const cz = Math.max(-3.85, Math.min(3.85, this.dragIntersect.z));
+          this.dragActive.mesh.position.set(cx, 0.34, cz);
+          this.dragActive.mesh.scale.set(1.09, 1.09, 1.09);
+          this.orientStandeeTowardCamera(this.dragActive.mesh);
+
+          const col = Math.round(cx + 3.5);
+          const row = Math.round(cz + 3.5);
+          if (row >= 0 && row < 8 && col >= 0 && col < 8) {
+            const hoverW = this.sqToWorld(row, col);
+            this.dragHoverRing.position.set(hoverW.x, 0.044, hoverW.z);
+            this.dragHoverRing.visible = true;
+          } else {
+            this.dragHoverRing.visible = false;
+          }
+        }
+        dom.style.cursor = 'grabbing';
+        return;
+      }
+
       const sq = this.raycastSquare(e);
       if (this.callbacks.onSquareHover) this.callbacks.onSquareHover(sq);
-      dom.style.cursor = sq ? 'pointer' : 'default';
+      const canGrab = sq && this.callbacks.canDragSquare?.(sq.row, sq.col);
+      dom.style.cursor = canGrab ? 'grab' : sq ? 'pointer' : 'default';
     });
 
     dom.addEventListener('pointerup', (e) => {
+      if (this.dragActive) {
+        this.pointerDownPos = null;
+        endDragToSquare(e);
+        return;
+      }
+      this.dragCandidate = null;
       if (!this.pointerDownPos) return;
       const dist = Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y);
       this.pointerDownPos = null;
@@ -1118,6 +1244,12 @@ export class Arena3D {
       if (sq && this.callbacks.onSquareClick) {
         this.callbacks.onSquareClick(sq.row, sq.col);
       }
+    });
+
+    dom.addEventListener('pointercancel', (e) => {
+      this.pointerDownPos = null;
+      endDragToSquare(e);
+      this.dragCandidate = null;
     });
   }
 
@@ -1141,6 +1273,9 @@ export class Arena3D {
   }
 
   syncBoardPieces(grid, hiddenKeys = new Set()) {
+    this.dragActive = null;
+    this.dragCandidate = null;
+    if (this.dragHoverRing) this.dragHoverRing.visible = false;
     while (this.pieceGroup.children.length > 0) {
       this.pieceGroup.remove(this.pieceGroup.children[0]);
     }
@@ -1162,12 +1297,21 @@ export class Arena3D {
     }
   }
 
+  setCandidateHover(sq) {
+    if (this.hqCandidateRank < 0 || !sq || sq.row !== this.hqCandidateRank) {
+      this.hqHoverCol = -1;
+      return;
+    }
+    this.hqHoverCol = sq.col;
+  }
+
   syncHighlights(game, selectedSq) {
     while (this.highlightGroup.children.length > 0) {
       this.highlightGroup.remove(this.highlightGroup.children[0]);
     }
     this.hqPulseMeshes = [];
     this.targetPulseMeshes = [];
+    this.hqCandidateRank = -1;
     this.selectedSqKey = selectedSq ? `${selectedSq[0]},${selectedSq[1]}` : null;
     if (!game) return;
 
@@ -1194,14 +1338,47 @@ export class Arena3D {
       return m;
     };
 
+    const addBeacon = (r, c, colorHex = 0xffd700) => {
+      const pos = this.sqToWorld(r, c);
+      const cyl = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.36, 0.43, 0.46, 24, 1, true),
+        new THREE.MeshBasicMaterial({
+          color: colorHex,
+          transparent: true,
+          opacity: 0.28,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        })
+      );
+      cyl.position.set(pos.x, 0.27, pos.z);
+      this.highlightGroup.add(cyl);
+      return cyl;
+    };
+
     if (game.state === 'SELECT_WHITE_HQ' || game.state === 'SELECT_BLACK_HQ') {
       const rank = game.state === 'SELECT_WHITE_HQ' ? 6 : 1;
+      this.hqCandidateRank = rank;
       for (let c = 0; c < 8; c++) {
-        addSquareOverlay(rank, c, 0xf1c40f, 0.24);
-        const ring = addRing(rank, c, 0.36, 0.45, 0xffd700, 0.92);
-        this.hqPulseMeshes.push(ring);
+        addSquareOverlay(rank, c, 0xf59e0b, 0.42);
+        const ring = addRing(rank, c, 0.34, 0.46, 0xffdf4d, 0.98);
+        const beacon = addBeacon(rank, c, 0xffd700);
+        this.hqPulseMeshes.push(ring, beacon);
       }
       return;
+    }
+
+    // Highlight player's active secret Hidden Queen pawn with a golden under-aura
+    if (game.grid) {
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          const cell = game.grid[r]?.[c];
+          if (cell && cell.show_hq_badge) {
+            addSquareOverlay(r, c, 0xf1c40f, 0.22);
+            const aura = addRing(r, c, 0.33, 0.42, 0xffd700, 0.85);
+            this.hqPulseMeshes.push(aura);
+          }
+        }
+      }
     }
 
     if (game.last_move_squares) {
@@ -1317,6 +1494,7 @@ export class Arena3D {
   }
 
   selectCameraProfile(ev, fromW, toW, capW, checkKingW, savedCamPos, savedTarget) {
+    if (ev.is_checkmate && checkKingW) return 'checkmate_duel';
     if (ev.is_en_passant) return 'en_passant_ambush';
     if (ev.is_capture) return 'duel_director';
     if (ev.reveals_hidden_queen || ev.promotion_choice) return 'ascension_spiral';
@@ -1335,6 +1513,9 @@ export class Arena3D {
     const hidden = new Set([`${ev.to_sq[0]},${ev.to_sq[1]}`]);
     if (ev.is_castling && ev.rook_to_sq) {
       hidden.add(`${ev.rook_to_sq[0]},${ev.rook_to_sq[1]}`);
+    }
+    if (ev.is_checkmate && ev.check_king_sq) {
+      hidden.add(`${ev.check_king_sq[0]},${ev.check_king_sq[1]}`);
     }
     this.syncBoardPieces(gridAfter, hidden);
 
@@ -1359,6 +1540,15 @@ export class Arena3D {
       this.vfxGroup.add(defenderMesh);
     }
 
+    let checkKingMesh = null;
+    if (ev.is_checkmate && checkKingW) {
+      const kingColor = ev.attacker_color === 'white' ? 'black' : 'white';
+      checkKingMesh = this.createWarriorStandee(kingColor, 'king', false);
+      checkKingMesh.position.set(checkKingW.x, 0.03, checkKingW.z);
+      this.orientStandeeTowardCamera(checkKingMesh);
+      this.vfxGroup.add(checkKingMesh);
+    }
+
     let rookMesh = null;
     let rookFromW = null;
     let rookToW = null;
@@ -1374,6 +1564,7 @@ export class Arena3D {
     const isReveal = ev.reveals_hidden_queen;
     const isKnight = !isReveal && ev.attacker_start_type === 'knight';
     const isEnPassant = Boolean(ev.is_en_passant);
+    const isCheckmate = Boolean(ev.is_checkmate && checkKingW);
     const dist = Math.hypot(dx, dz);
     const savedCamPos = this.camera.position.clone();
     const savedTarget = this.controls.target.clone();
@@ -1387,7 +1578,11 @@ export class Arena3D {
     let revealCam = null;
     let checkCam = checkKingW ? this.computeCheckKingCamera(checkKingW, toW, savedCamPos, savedTarget) : null;
 
-    if (isEnPassant) {
+    if (isCheckmate) {
+      duration = ev.is_capture ? 4.35 : 3.85;
+      duelCam = this.computeDuelCamera(ev.is_capture ? capW : toW, checkKingW);
+      if (this.duelVignette) this.duelVignette.classList.add('active');
+    } else if (isEnPassant) {
       duration = 2.35;
       epCam = this.computeEnPassantCamera(fromW, toW, capW);
       if (this.duelVignette) this.duelVignette.classList.add('active');
@@ -1415,6 +1610,7 @@ export class Arena3D {
       dz,
       attackerMesh,
       defenderMesh,
+      checkKingMesh,
       rookMesh,
       rookFromW,
       rookToW,
@@ -1427,18 +1623,21 @@ export class Arena3D {
       isQueen: !isReveal && ev.attacker_start_type === 'queen',
       isPromotion: !isReveal && Boolean(ev.promotion_choice),
       isCheck: Boolean(ev.is_check),
-      isCheckmate: Boolean(ev.is_checkmate),
+      isCheckmate,
       cameraProfile,
       duration,
       elapsed: 0,
       dustAccum: 0,
       trailAccum: 0,
+      bindSparkAccum: 0,
       lastStepHalf: -1,
+      capGuardFallen: false,
       clash1Triggered: false,
       clash2Triggered: false,
       guardBreakTriggered: false,
       finisherTriggered: false,
       disarmTriggered: false,
+      crownDropped: false,
       fallDustTriggered: false,
       landDustTriggered: false,
       checkTriggered: false,
@@ -1497,6 +1696,9 @@ export class Arena3D {
       this.camera.fov = this.baseFov;
       this.camera.updateProjectionMatrix();
     }
+    this.dragActive = null;
+    this.dragCandidate = null;
+    if (this.dragHoverRing) this.dragHoverRing.visible = false;
     this.setCombatStageFocus(0, null);
     if (this.duelVignette) this.duelVignette.classList.remove('active');
     this.controls.enabled = false;
@@ -1552,10 +1754,10 @@ export class Arena3D {
     return 'march';
   }
 
-  spawnMotionTrail(x, y, z, colorHex = 0xffe49e) {
+  spawnMotionTrail(x, y, z) {
     const m = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.042, 0),
-      new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.78 })
+      new THREE.SphereGeometry(0.028, 6, 6),
+      new THREE.MeshBasicMaterial({ color: 0xd6d3d1, transparent: true, opacity: 0.34 })
     );
     m.position.set(x + (Math.random() - 0.5) * 0.14, y, z + (Math.random() - 0.5) * 0.14);
     this.vfxGroup.add(m);
@@ -1583,82 +1785,38 @@ export class Arena3D {
     this.spawnDust3D(x, z, 6, 0.42);
   }
 
-  spawnShieldFlash(x, y, z, colorHex = 0x7dd3fc) {
-    const shieldRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.14, 0.28, 24),
-      new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.95, side: THREE.DoubleSide })
-    );
-    shieldRing.position.set(x, y, z);
-    shieldRing.lookAt(this.camera.position);
-    this.vfxGroup.add(shieldRing);
-    this.shockwaves.push({ mesh: shieldRing, life: 0.28, maxLife: 0.28, maxScale: 2.3 });
+  spawnShieldFlash(x, y, z) {
+    // Realistic subtle dust & stone-grit burst upon heavy shield block (no neon rings)
+    this.spawnDust3D(x, z, 3, 0.24);
+    this.impactLight.color.setHex(0xf1f5f9);
+    this.impactLight.position.set(x, y, z);
+    this.impactLight.intensity = 2.6;
   }
 
   spawnClash3D(x, z, attackerColor, isAmbush, intensity = 'heavy') {
     const isLight = intensity === 'light';
-    const sparkColors =
-      attackerColor === 'black'
-        ? [0xffd166, 0xff6b35, 0xff2a2a, 0xffffff]
-        : [0xfff3b0, 0xffc300, 0xa8dadc, 0xffffff];
 
-    const sparkCount = isLight ? 18 : 42;
-    for (let i = 0; i < sparkCount; i++) {
-      const a = Math.random() * Math.PI * 2;
-      const spd = (isLight ? 1.1 : 1.6) + Math.random() * (isLight ? 2.1 : 3.4);
-      const col = sparkColors[Math.floor(Math.random() * sparkColors.length)];
-      const m = new THREE.Mesh(
-        new THREE.SphereGeometry(0.036 + Math.random() * 0.025, 6, 6),
-        new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 1 })
-      );
-      m.position.set(x, 0.62, z);
-      this.vfxGroup.add(m);
-      this.particles.push({
-        mesh: m,
-        vx: Math.cos(a) * spd,
-        vy: 1.5 + Math.random() * 2.6,
-        vz: Math.sin(a) * spd,
-        gravity: -8.8,
-        life: (isLight ? 0.30 : 0.50) + Math.random() * 0.25,
-        maxLife: 0.75,
-        bounce: true,
-      });
-    }
-
-    const slashCount = isLight ? 1 : 2;
-    for (let i = 0; i < slashCount; i++) {
-      const arc = new THREE.Mesh(
-        new THREE.TorusGeometry(isLight ? 0.46 : 0.64, 0.036, 8, 24, Math.PI * 0.92),
-        new THREE.MeshBasicMaterial({
-          color: i === 0 ? (isAmbush ? 0xffd700 : 0xffffff) : 0xff7b39,
-          transparent: true,
-          opacity: 0.96,
-          side: THREE.DoubleSide,
-        })
-      );
-      arc.position.set(x, 0.60, z);
-      arc.rotation.set(0.4 + i * 0.7, Math.random() * Math.PI, i === 0 ? 0.6 : -0.6);
-      this.vfxGroup.add(arc);
-      this.slashes.push({ mesh: arc, life: 0.26, maxLife: 0.26 });
-    }
+    // Realistic gritty battlefield dust & stone debris bursts (no weird colored sparks!)
+    this.spawnDust3D(x, z, isLight ? 5 : 11, isLight ? 0.34 : 0.56);
 
     const wave = new THREE.Mesh(
-      new THREE.RingGeometry(0.16, 0.29, 32),
+      new THREE.RingGeometry(0.16, 0.26, 28),
       new THREE.MeshBasicMaterial({
-        color: isAmbush ? 0xffd700 : 0xffe5b4,
+        color: 0xd6d3d1,
         transparent: true,
-        opacity: isLight ? 0.68 : 0.94,
+        opacity: isLight ? 0.28 : 0.44,
         side: THREE.DoubleSide,
       })
     );
     wave.rotation.x = -Math.PI / 2;
     wave.position.set(x, 0.05, z);
     this.vfxGroup.add(wave);
-    this.shockwaves.push({ mesh: wave, life: 0.38, maxLife: 0.38, maxScale: isLight ? 2.2 : (isAmbush ? 4.5 : 3.5) });
+    this.shockwaves.push({ mesh: wave, life: 0.32, maxLife: 0.32, maxScale: isLight ? 1.8 : 2.8 });
 
-    this.impactLight.color.setHex(isAmbush ? 0xffcf40 : 0xff9f43);
+    this.impactLight.color.setHex(0xf8fafc);
     this.impactLight.position.set(x, 1.2, z);
-    this.impactLight.intensity = isLight ? 5.5 : 10.0;
-    this.shakeIntensity = isLight ? 0.045 : (isAmbush ? 0.14 : 0.10);
+    this.impactLight.intensity = isLight ? 3.2 : 5.5;
+    this.shakeIntensity = isLight ? 0.045 : (isAmbush ? 0.13 : 0.095);
     this.shakeTimer = isLight ? 0.14 : 0.26;
 
     if (!isLight) {
@@ -1763,27 +1921,59 @@ export class Arena3D {
     });
   }
 
-  spawnDissolveEmbers(x, z, isWhite = true) {
-    const colA = isWhite ? 0xffe4a0 : 0xff5e4d;
-    const colB = 0xffd700;
-    for (let i = 0; i < 22; i++) {
+  spawnDissolveEmbers(x, z) {
+    // Muted stone-ash & dust motes on collapse (no colored embers/confetti)
+    for (let i = 0; i < 12; i++) {
       const m = new THREE.Mesh(
-        new THREE.OctahedronGeometry(0.032 + Math.random() * 0.02, 0),
-        new THREE.MeshBasicMaterial({ color: i % 3 === 0 ? colB : colA, transparent: true, opacity: 0.92 })
+        new THREE.SphereGeometry(0.04 + Math.random() * 0.03, 6, 6),
+        new THREE.MeshBasicMaterial({ color: i % 2 === 0 ? 0xa8a29e : 0xcbd5e1, transparent: true, opacity: 0.52 })
       );
-      m.position.set(x + (Math.random() - 0.5) * 0.55, 0.08 + Math.random() * 0.22, z + (Math.random() - 0.5) * 0.55);
+      m.position.set(x + (Math.random() - 0.5) * 0.55, 0.08 + Math.random() * 0.18, z + (Math.random() - 0.5) * 0.55);
       this.vfxGroup.add(m);
       this.particles.push({
         mesh: m,
-        vx: (Math.random() - 0.5) * 0.5,
-        vy: 0.85 + Math.random() * 1.2,
-        vz: (Math.random() - 0.5) * 0.5,
-        gravity: 0.4,
-        life: 0.52 + Math.random() * 0.25,
-        maxLife: 0.77,
+        vx: (Math.random() - 0.5) * 0.45,
+        vy: 0.45 + Math.random() * 0.65,
+        vz: (Math.random() - 0.5) * 0.45,
+        gravity: 0.2,
+        life: 0.42 + Math.random() * 0.20,
+        maxLife: 0.62,
         bounce: false,
       });
     }
+  }
+
+  spawnBladeBindSparks(x, z, count = 2) {
+    // Subtle neutral dust puffs & steel light flicker on sword lock (no colorful sparks)
+    this.spawnDust3D(x, z, count, 0.18);
+    this.impactLight.color.setHex(0xf8fafc);
+    this.impactLight.position.set(x, 0.85, z);
+    this.impactLight.intensity = 2.4;
+  }
+
+  spawnDroppedCrown(x, z, fx, fz) {
+    const goldMat = new THREE.MeshStandardMaterial({
+      color: 0xffd700,
+      emissive: 0x885500,
+      metalness: 0.92,
+      roughness: 0.18,
+      transparent: true,
+      opacity: 1,
+    });
+    const crown = new THREE.Mesh(new THREE.TorusGeometry(0.14, 0.032, 8, 18), goldMat);
+    crown.position.set(x, 1.05, z);
+    this.vfxGroup.add(crown);
+    this.particles.push({
+      mesh: crown,
+      vx: -fz * 1.1 + fx * 0.9,
+      vy: 3.1,
+      vz: fx * 1.1 + fz * 0.9,
+      gravity: -9.6,
+      life: 1.05,
+      maxLife: 1.05,
+      bounce: true,
+      spin: { x: 11.0, y: 8.0, z: -10.0 },
+    });
   }
 
   spawnCheckThreatPulse(kx, kz, isCheckmate = false) {
@@ -1809,7 +1999,45 @@ export class Arena3D {
     const prof = anim.cameraProfile;
     let targetFov = this.baseFov;
 
-    if (prof === 'duel_director') {
+    if (prof === 'checkmate_duel') {
+      const dc = anim.duelCam;
+      const arenaMid = anim.checkKingW;
+      const kingDuelStart = anim.isCapture ? 0.24 : 0.12;
+      if (p < kingDuelStart) {
+        const ct = easeOutCubic(p / kingDuelStart);
+        this.camera.position.lerpVectors(anim.savedCamPos, dc.duelCamPos, ct);
+        this.controls.target.lerpVectors(anim.savedTarget, dc.duelTarget, ct);
+        targetFov = this.baseFov - 5.5 * ct;
+      } else if (p < 0.88) {
+        // Dramatic sweeping orbital & low hero finisher camera around King's final stand
+        const dtNorm = (p - kingDuelStart) / (0.88 - kingDuelStart);
+        const ang = dc.baseSideAngle - 0.36 + 0.96 * easeInOutQuad(dtNorm);
+        const rad = dc.distScale * (dtNorm > 0.60 ? 0.84 : 0.98);
+        const height = dtNorm > 0.60 ? 1.18 : 1.40 - 0.12 * Math.sin(dtNorm * Math.PI);
+        this.camera.position.set(
+          arenaMid.x + Math.cos(ang) * rad,
+          height,
+          arenaMid.z + Math.sin(ang) * rad
+        );
+        this.controls.target.set(
+          arenaMid.x + dc.fx * 0.14 * dtNorm,
+          0.54,
+          arenaMid.z + dc.fz * 0.14 * dtNorm
+        );
+        targetFov = this.baseFov - (dtNorm > 0.58 ? 9.0 : 6.0);
+      } else {
+        const ct = easeInOutQuad((p - 0.88) / 0.12);
+        const endAng = dc.baseSideAngle + 0.60;
+        const endCam = new THREE.Vector3(
+          arenaMid.x + Math.cos(endAng) * dc.distScale * 0.84,
+          1.18,
+          arenaMid.z + Math.sin(endAng) * dc.distScale * 0.84
+        );
+        this.camera.position.lerpVectors(endCam, anim.savedCamPos, ct);
+        this.controls.target.lerpVectors(dc.duelTarget, anim.savedTarget, ct);
+        targetFov = this.baseFov - 6.0 * (1 - ct);
+      }
+    } else if (prof === 'duel_director') {
       const dc = anim.duelCam;
       if (p < 0.18) {
         const ct = easeOutCubic(p / 0.18);
@@ -2055,6 +2283,294 @@ export class Arena3D {
     }
   }
 
+  runWarriorDuelSequence({
+    attStartPos,
+    arenaCenter,
+    finalLandPos,
+    defenderMesh,
+    defenderColor,
+    fx,
+    fz,
+    sx,
+    sz,
+    dp,
+    stepDt,
+    moveMode,
+    isRoyalFinisher,
+    anim,
+  }) {
+    const atkScreenDir = this.getScreenDir(fx, fz);
+    const attMesh = anim.attackerMesh;
+    const attBB = attMesh.userData.billboardGroup;
+    const attArm = attMesh.userData.swordArm;
+    const attShieldArm = attMesh.userData.shieldArm;
+    const attTrail = attMesh.userData.weaponTrail;
+
+    // Close enough for 3D weapons & shields to physically cross at the center spark zone without card clipping!
+    const readyDist = 0.78;
+    const atkReadyX = arenaCenter.x - fx * readyDist;
+    const atkReadyZ = arenaCenter.z - fz * readyDist;
+    const defReadyX = arenaCenter.x + fx * readyDist;
+    const defReadyZ = arenaCenter.z + fz * readyDist;
+
+    if (dp >= 0.10 && dp < 0.90) {
+      this.setGroundCombatMode(attMesh, true, atkScreenDir);
+      if (defenderMesh) this.setGroundCombatMode(defenderMesh, true, -atkScreenDir);
+    } else {
+      this.setGroundCombatMode(attMesh, false, atkScreenDir);
+    }
+
+    if (dp < 0.18) {
+      // Beat 1: Sprint onto arena & square up in low martial stance
+      const t = easeOutCubic(dp / 0.18);
+      attMesh.position.set(
+        attStartPos.x + (atkReadyX - attStartPos.x) * t,
+        0.02 + Math.abs(Math.sin(dp * Math.PI * 8)) * 0.075,
+        attStartPos.z + (atkReadyZ - attStartPos.z) * t
+      );
+      attBB.rotation.z = -0.15 * atkScreenDir * t;
+      if (attArm) attArm.rotation.set(-0.25 * t, 0.35 * atkScreenDir * t, 0.65 * atkScreenDir * t);
+      if (attTrail) attTrail.visible = false;
+      this.deformWarriorMesh(attMesh, moveMode, dp * Math.PI * 8, atkScreenDir, 1.15);
+    } else if (dp < 0.36) {
+      // Beat 2: Diagonal Overhead Strike -> Crossed Blade-Lock Sparks at Center
+      const t = (dp - 0.18) / 0.18;
+      const strike = Math.sin(t * Math.PI);
+      attMesh.position.set(
+        atkReadyX + fx * 0.20 * strike + sx * 0.10 * strike,
+        0.02 + strike * 0.045,
+        atkReadyZ + fz * 0.20 * strike + sz * 0.10 * strike
+      );
+      attBB.rotation.z = -0.18 * atkScreenDir * strike;
+      if (attArm) {
+        attArm.rotation.set(
+          -0.68 * strike,
+          (0.65 - 1.35 * t) * atkScreenDir,
+          (1.05 - 2.45 * t) * atkScreenDir
+        );
+      }
+      if (attShieldArm) attShieldArm.position.z = 0.16;
+      if (attTrail) {
+        attTrail.visible = t > 0.15 && t < 0.85;
+        attMesh.userData.trailMat.opacity = strike * 0.24;
+      }
+      this.deformWarriorMesh(attMesh, 'swing', t * Math.PI, atkScreenDir, strike * 1.25);
+
+      if (!anim.clash1Triggered && dp >= 0.24) {
+        anim.clash1Triggered = true;
+        anim.hitstopTimer = 0.045;
+        this.spawnClash3D(arenaCenter.x + fx * 0.10, arenaCenter.z + fz * 0.10, anim.ev.attacker_color, false, 'light');
+        this.spawnShieldFlash(arenaCenter.x + fx * 0.38, 0.72, arenaCenter.z + fz * 0.38, 0x93c5fd);
+        this.spawnDust3D(atkReadyX, atkReadyZ, 4, 0.32);
+        if (anim.onImpact) anim.onImpact('clash1');
+      }
+      if (dp >= 0.24 && dp <= 0.31) {
+        anim.bindSparkAccum += stepDt;
+        if (anim.bindSparkAccum >= 0.032) {
+          anim.bindSparkAccum = 0;
+          this.spawnBladeBindSparks(arenaCenter.x + fx * 0.08, arenaCenter.z + fz * 0.08, 3);
+        }
+      }
+    } else if (dp < 0.54) {
+      // Beat 3: Defender Riposte -> Attacker drops into Guard Crouch, Deflects & Skids Back
+      const t = (dp - 0.36) / 0.18;
+      const weave = Math.sin(t * Math.PI);
+      attMesh.position.set(
+        atkReadyX - fx * 0.14 * weave - sx * 0.14 * weave,
+        0.02,
+        atkReadyZ - fz * 0.14 * weave - sz * 0.14 * weave
+      );
+      attMesh.scale.set(1 + 0.07 * weave, 1 - 0.15 * weave, 1);
+      attBB.rotation.z = 0.14 * atkScreenDir * weave;
+      if (attArm) attArm.rotation.set(-0.20, 0.25 * atkScreenDir, 0.90 * atkScreenDir * weave);
+      if (attShieldArm) {
+        attShieldArm.position.x = (0.20 + 0.08 * weave) * atkScreenDir;
+        attShieldArm.position.z = 0.25;
+        attShieldArm.rotation.y = -0.25 * atkScreenDir * weave;
+      }
+      if (attTrail) attTrail.visible = false;
+      this.deformWarriorMesh(attMesh, 'guard', t * Math.PI, atkScreenDir, weave * 1.15);
+
+      if (!anim.clash2Triggered && dp >= 0.43) {
+        anim.clash2Triggered = true;
+        anim.hitstopTimer = 0.045;
+        this.spawnClash3D(arenaCenter.x - fx * 0.10, arenaCenter.z - fz * 0.10, defenderColor || anim.ev.attacker_color, false, 'light');
+        this.spawnShieldFlash(arenaCenter.x - fx * 0.38, 0.66, arenaCenter.z - fz * 0.38, 0xffd700);
+        this.spawnDust3D(atkReadyX - fx * 0.14, atkReadyZ - fz * 0.14, 4, 0.32);
+        if (anim.onImpact) anim.onImpact('clash2');
+      }
+      if (dp >= 0.42 && dp <= 0.48) {
+        anim.bindSparkAccum += stepDt;
+        if (anim.bindSparkAccum >= 0.032) {
+          anim.bindSparkAccum = 0;
+          this.spawnBladeBindSparks(arenaCenter.x - fx * 0.12, arenaCenter.z - fz * 0.12, 3);
+        }
+      }
+    } else if (dp < 0.76) {
+      // Beat 4: Shield Bash Guard-Break -> Bullet-Time Full-Body Finisher!
+      const t = easeOutCubic((dp - 0.54) / 0.22);
+      const lunge = Math.sin(t * Math.PI);
+      attMesh.position.set(
+        atkReadyX + fx * 0.26 * lunge,
+        0.02 + lunge * 0.14,
+        atkReadyZ + fz * 0.26 * lunge
+      );
+      attMesh.scale.setScalar(1 + 0.08 * lunge);
+      attBB.rotation.z = -0.24 * atkScreenDir * lunge;
+      if (attArm) {
+        attArm.rotation.set(
+          -0.82 * lunge,
+          (0.85 - 1.75 * t) * atkScreenDir,
+          (1.30 - 3.10 * t) * atkScreenDir
+        );
+      }
+      if (attShieldArm) {
+        attShieldArm.position.x = (0.14 + 0.16 * (1 - t)) * atkScreenDir;
+        attShieldArm.rotation.y = 0.35 * atkScreenDir;
+      }
+      if (attTrail) {
+        attTrail.visible = t > 0.14;
+        attMesh.userData.trailMat.opacity = Math.max(0.10, lunge * 0.28);
+      }
+      this.deformWarriorMesh(attMesh, 'swing', t * Math.PI, atkScreenDir, lunge * 1.48);
+
+      if (!anim.guardBreakTriggered && dp >= 0.57) {
+        anim.guardBreakTriggered = true;
+        this.spawnShieldFlash(arenaCenter.x + fx * 0.34, 0.68, arenaCenter.z + fz * 0.34, 0xff6b35);
+        this.spawnDust3D(atkReadyX, atkReadyZ, 4, 0.30);
+      }
+
+      if (!anim.finisherTriggered && dp >= 0.65) {
+        anim.finisherTriggered = true;
+        anim.hitstopTimer = isRoyalFinisher ? 0.11 : 0.085;
+        this.spawnClash3D(arenaCenter.x + fx * 0.22, arenaCenter.z + fz * 0.22, anim.ev.attacker_color, isRoyalFinisher || anim.isReveal, 'heavy');
+        if (isRoyalFinisher) {
+          this.spawnCheckThreatPulse(arenaCenter.x, arenaCenter.z, true);
+        }
+        if (anim.onImpact) anim.onImpact('finisher');
+      }
+    } else {
+      // Beat 5: Victor steps cleanly onto final tile & remounts plinth
+      const stepT = easeInOutQuad(Math.min(1, (dp - 0.76) / 0.16));
+      attMesh.position.set(
+        atkReadyX + (finalLandPos.x - atkReadyX) * stepT,
+        0.02 + Math.sin(stepT * Math.PI) * 0.045,
+        atkReadyZ + (finalLandPos.z - atkReadyZ) * stepT
+      );
+      attBB.rotation.z = 0;
+      if (attArm) attArm.rotation.set(0, 0, -0.32 * atkScreenDir);
+      if (attTrail) attTrail.visible = false;
+      attMesh.scale.setScalar(1.0);
+      this.deformWarriorMesh(attMesh, stepT < 1 ? 'march' : 'idle', stepT * Math.PI * 2, atkScreenDir, 0.8);
+    }
+
+    if (defenderMesh) {
+      this.orientStandeeForCombat(attMesh, defenderMesh.position, 0.48);
+      this.orientStandeeForCombat(defenderMesh, attMesh.position, 0.48);
+
+      const defBB = defenderMesh.userData.billboardGroup;
+      const defArm = defenderMesh.userData.swordArm;
+      const defShieldArm = defenderMesh.userData.shieldArm;
+      const defTrail = defenderMesh.userData.weaponTrail;
+
+      if (dp < 0.18) {
+        const t = easeOutCubic(dp / 0.18);
+        defenderMesh.position.set(
+          arenaCenter.x + (defReadyX - arenaCenter.x) * t,
+          0.02,
+          arenaCenter.z + (defReadyZ - arenaCenter.z) * t
+        );
+        this.deformWarriorMesh(defenderMesh, 'guard', this.elapsedTotal * 2.5, -atkScreenDir, 0.90);
+      } else if (dp < 0.36) {
+        const t = (dp - 0.18) / 0.18;
+        const rec = Math.sin(t * Math.PI);
+        defenderMesh.position.set(
+          defReadyX + fx * 0.15 * rec + sx * 0.07 * rec,
+          0.02,
+          defReadyZ + fz * 0.15 * rec + sz * 0.07 * rec
+        );
+        defBB.rotation.z = -0.14 * atkScreenDir * rec;
+        if (defArm) defArm.rotation.set(-0.42 * rec, -0.35 * atkScreenDir * rec, 0.78 * atkScreenDir * rec);
+        if (defShieldArm) {
+          defShieldArm.position.z = 0.25;
+          defShieldArm.rotation.y = 0.25 * atkScreenDir * rec;
+        }
+        if (defTrail) defTrail.visible = false;
+        this.deformWarriorMesh(defenderMesh, 'guard', t * Math.PI, -atkScreenDir, 1.18);
+      } else if (dp < 0.54) {
+        // Furious Horizontal Riposte Slash
+        const t = (dp - 0.36) / 0.18;
+        const ctr = Math.sin(t * Math.PI);
+        defenderMesh.position.set(
+          defReadyX - fx * 0.18 * ctr - sx * 0.09 * ctr,
+          0.02 + ctr * 0.05,
+          defReadyZ - fz * 0.18 * ctr - sz * 0.09 * ctr
+        );
+        defBB.rotation.z = 0.20 * atkScreenDir * ctr;
+        if (defArm) {
+          defArm.rotation.set(
+            -0.55 * ctr,
+            (-0.75 + 1.45 * t) * (-atkScreenDir),
+            (-1.05 + 2.55 * t) * atkScreenDir
+          );
+        }
+        if (defTrail) {
+          defTrail.visible = t > 0.16 && t < 0.85;
+          defenderMesh.userData.trailMat.opacity = ctr * 0.24;
+        }
+        this.deformWarriorMesh(defenderMesh, 'swing', t * Math.PI, -atkScreenDir, ctr * 1.22);
+      } else if (dp < 0.65) {
+        const bt = (dp - 0.54) / 0.11;
+        defenderMesh.position.set(defReadyX + fx * 0.12 * bt, 0.02, defReadyZ + fz * 0.12 * bt);
+        defBB.rotation.z = -0.18 * atkScreenDir * bt;
+        if (defArm) defArm.rotation.set(0.15, 0, 0.55 * atkScreenDir);
+        if (defTrail) defTrail.visible = false;
+        this.deformWarriorMesh(defenderMesh, 'hit', bt * Math.PI, -atkScreenDir, 0.90);
+      } else if (dp < 0.82) {
+        const ft = easeOutCubic((dp - 0.65) / 0.17);
+        if (!anim.disarmTriggered && dp >= 0.67) {
+          anim.disarmTriggered = true;
+          if (defArm) defArm.visible = false;
+          if (defShieldArm) defShieldArm.visible = false;
+          this.spawnDroppedGear(
+            defenderMesh.position.x,
+            defenderMesh.position.z,
+            fx,
+            fz,
+            defenderColor === 'white'
+          );
+          if (isRoyalFinisher && !anim.crownDropped) {
+            anim.crownDropped = true;
+            this.spawnDroppedCrown(defenderMesh.position.x, defenderMesh.position.z, fx, fz);
+          }
+        }
+        defenderMesh.position.set(
+          defReadyX + fx * 0.46 * ft,
+          0.02 + (ft < 0.35 ? Math.sin((ft / 0.35) * Math.PI) * 0.09 : 0),
+          defReadyZ + fz * 0.46 * ft
+        );
+        this.deformWarriorMesh(defenderMesh, ft < 0.52 ? 'stagger' : 'collapse', ft * Math.PI * 1.4, -atkScreenDir, 1.40);
+        defBB.rotation.z = -1.52 * atkScreenDir * ft;
+        defBB.rotation.x = -0.44 * ft;
+        defenderMesh.userData.shadowDisc.scale.setScalar(1 + 0.45 * ft);
+
+        if (!anim.fallDustTriggered && dp >= 0.75) {
+          anim.fallDustTriggered = true;
+          this.spawnDust3D(defenderMesh.position.x, defenderMesh.position.z, 10, 0.46);
+          this.spawnDissolveEmbers(defenderMesh.position.x, defenderMesh.position.z, defenderColor === 'white');
+        }
+      } else if (dp < 0.93) {
+        const fadeT = (dp - 0.82) / 0.11;
+        defBB.rotation.z = -1.52 * atkScreenDir;
+        defBB.rotation.x = -0.44;
+        this.setStandeeOpacity(defenderMesh, 1.0 - fadeT);
+        defenderMesh.position.y = 0.02 - 0.04 * fadeT;
+      } else {
+        defenderMesh.visible = false;
+      }
+    }
+  }
+
   updateAnimation(dt) {
     // Ambient floating golden embers + warm center glow flicker
     this.centerGlow.intensity = 0.52 + Math.sin(this.elapsedTotal * 3.1) * 0.08;
@@ -2067,14 +2583,27 @@ export class Arena3D {
       }
     }
 
-    // Billboard standing warriors + vertex idle breathing + selected piece lift
+    // Billboard standing warriors + vertex idle breathing + selected/HQ candidate lift
     this.pieceMeshes.forEach((mesh, key) => {
       this.orientStandeeTowardCamera(mesh);
       this.deformWarriorMesh(mesh, 'idle', this.elapsedTotal * 1.4 + mesh.userData.idlePhase);
+      if (this.dragActive && this.dragActive.mesh === mesh) {
+        if (mesh.userData.hqHalo) mesh.userData.hqHalo.rotation.y += dt * 1.9;
+        return;
+      }
+      const [mr, mc] = key.split(',').map(Number);
+      const isCandidate = this.hqCandidateRank >= 0 && mr === this.hqCandidateRank;
+      const isCandHovered = isCandidate && mc === this.hqHoverCol;
       const isSelected = key === this.selectedSqKey;
-      const targetY = isSelected ? 0.18 + Math.sin(this.elapsedTotal * 4.2) * 0.025 : 0.03;
+      const targetY = isCandHovered
+        ? 0.28 + Math.sin(this.elapsedTotal * 5.0) * 0.03
+        : isCandidate
+          ? 0.14 + Math.sin(this.elapsedTotal * 3.8 + mc * 0.45) * 0.04
+          : isSelected
+            ? 0.18 + Math.sin(this.elapsedTotal * 4.2) * 0.025
+            : 0.03;
       mesh.position.y += (targetY - mesh.position.y) * Math.min(1, dt * 14);
-      const targetScale = isSelected ? 1.07 : 1.0;
+      const targetScale = isCandHovered ? 1.13 : isCandidate ? 1.05 : isSelected ? 1.07 : 1.0;
       const s = mesh.scale.x + (targetScale - mesh.scale.x) * Math.min(1, dt * 12);
       mesh.scale.set(s, s, s);
 
@@ -2084,8 +2613,10 @@ export class Arena3D {
       }
     });
 
-    for (const ring of this.hqPulseMeshes) {
-      ring.material.opacity = 0.52 + 0.44 * Math.abs(Math.sin(this.elapsedTotal * 3.6));
+    for (const mesh of this.hqPulseMeshes) {
+      const isBeacon = mesh.geometry?.type === 'CylinderGeometry';
+      const pulse = Math.abs(Math.sin(this.elapsedTotal * 3.6));
+      mesh.material.opacity = isBeacon ? 0.14 + 0.22 * pulse : 0.48 + 0.48 * pulse;
     }
     for (const tRing of this.targetPulseMeshes) {
       const sc = 0.96 + 0.07 * Math.sin(this.elapsedTotal * 4.0);
@@ -2108,7 +2639,13 @@ export class Arena3D {
       let timeScale = 1.0;
 
       // Event-matched Cinematic Slo-Mo curves
-      if (anim.isEnPassant) {
+      if (anim.isCheckmate && anim.checkKingMesh) {
+        const kStart = anim.isCapture ? 0.26 : 0.14;
+        const kNorm = (preP - kStart) / (1 - kStart);
+        if (kNorm >= 0.20 && kNorm <= 0.31) timeScale = 0.44;
+        else if (kNorm >= 0.39 && kNorm <= 0.49) timeScale = 0.44;
+        else if (kNorm >= 0.58 && kNorm <= 0.82) timeScale = 0.20;
+      } else if (anim.isEnPassant) {
         if (preP >= 0.36 && preP <= 0.56) timeScale = 0.34;
       } else if (anim.isCapture) {
         if (preP >= 0.22 && preP <= 0.31) {
@@ -2131,7 +2668,7 @@ export class Arena3D {
       anim.elapsed += stepDt;
       const p = Math.min(1, anim.elapsed / anim.duration);
 
-      if ((anim.isCapture || anim.isReveal || anim.isEnPassant) && this.duelVignette && p >= 0.84) {
+      if ((anim.isCapture || anim.isReveal || anim.isEnPassant || anim.isCheckmate) && this.duelVignette && p >= 0.88) {
         this.duelVignette.classList.remove('active');
       }
 
@@ -2147,8 +2684,16 @@ export class Arena3D {
       // Apply event-distinct camera choreography
       this.applyEventCamera(anim, p);
 
-      // Isolate ONLY the two combatants on stage during capture / en passant duels
-      if (anim.isCapture || anim.isEnPassant) {
+      // Isolate ONLY the two combatants on stage during capture / en passant / checkmate duels
+      if (anim.isCheckmate && anim.checkKingMesh) {
+        const focusAmount =
+          p < 0.12
+            ? easeOutCubic(p / 0.12)
+            : p > 0.88
+              ? Math.max(0, 1 - easeInOutQuad((p - 0.88) / 0.12))
+              : 1.0;
+        this.setCombatStageFocus(focusAmount, anim.checkKingW);
+      } else if (anim.isCapture || anim.isEnPassant) {
         const focusEnd = anim.isCheck ? 0.78 : 0.84;
         const focusAmount =
           p < 0.14
@@ -2158,10 +2703,84 @@ export class Arena3D {
               : 1.0;
         this.setCombatStageFocus(focusAmount, anim.capW);
       } else {
-        this.setCombatStageFocus(0, null);
+        this.dragActive = null;
+    this.dragCandidate = null;
+    if (this.dragHoverRing) this.dragHoverRing.visible = false;
+    this.setCombatStageFocus(0, null);
       }
 
-      if (anim.isEnPassant) {
+      if (anim.isCheckmate && anim.checkKingMesh) {
+        // Epic Royal Checkmate Final Duel: Attacker (after optional capture guard clear) vs. Enemy King!
+        const dc = anim.duelCam;
+        const kingVictimColor = anim.ev.attacker_color === 'white' ? 'black' : 'white';
+        const kingStart = anim.isCapture ? 0.26 : 0.14;
+
+        if (p < kingStart) {
+          // Opening charge onto mating square (and swift elimination of any defending capture blocker)
+          const t = easeOutCubic(p / kingStart);
+          const midTarget = anim.isCapture ? anim.capW : anim.toW;
+          anim.attackerMesh.position.set(
+            anim.fromW.x + (midTarget.x - anim.fromW.x) * t,
+            0.03 + Math.sin(t * Math.PI) * 0.22,
+            anim.fromW.z + (midTarget.z - anim.fromW.z) * t
+          );
+          this.deformWarriorMesh(anim.attackerMesh, moveMode, t * Math.PI * 3, screenDir, 1.2);
+          this.orientStandeeTowardCamera(anim.attackerMesh);
+          this.orientStandeeTowardCamera(anim.checkKingMesh);
+
+          if (anim.defenderMesh && !anim.capGuardFallen && p >= 0.16) {
+            anim.capGuardFallen = true;
+            this.spawnClash3D(anim.capW.x, anim.capW.z, anim.ev.attacker_color, false, 'light');
+            this.spawnDroppedGear(anim.capW.x, anim.capW.z, dc.fx, dc.fz, anim.ev.captured_color === 'white');
+            this.spawnDust3D(anim.capW.x, anim.capW.z, 6, 0.35);
+          }
+          if (anim.defenderMesh && p >= 0.16) {
+            const ct = Math.min(1, (p - 0.16) / 0.10);
+            anim.defenderMesh.userData.billboardGroup.rotation.z = -1.45 * screenDir * ct;
+            this.setStandeeOpacity(anim.defenderMesh, 1 - ct);
+          }
+        } else {
+          if (anim.defenderMesh) anim.defenderMesh.visible = false;
+
+          if (anim.isReveal && !anim.morphedQueen) {
+            anim.morphedQueen = true;
+            this.spawnReveal3D(anim.attackerMesh.position.x, anim.attackerMesh.position.z);
+            const curPos = anim.attackerMesh.position.clone();
+            this.vfxGroup.remove(anim.attackerMesh);
+            const queenMesh = this.createWarriorStandee(anim.ev.attacker_color, 'queen', false);
+            queenMesh.position.copy(curPos);
+            this.vfxGroup.add(queenMesh);
+            anim.attackerMesh = queenMesh;
+          } else if (anim.isPromotion && !anim.morphedPromo) {
+            anim.morphedPromo = true;
+            this.spawnReveal3D(anim.attackerMesh.position.x, anim.attackerMesh.position.z);
+            const curPos = anim.attackerMesh.position.clone();
+            this.vfxGroup.remove(anim.attackerMesh);
+            const promoMesh = this.createWarriorStandee(anim.ev.attacker_color, anim.ev.promotion_choice, false);
+            promoMesh.position.copy(curPos);
+            this.vfxGroup.add(promoMesh);
+            anim.attackerMesh = promoMesh;
+          }
+
+          const dp = Math.min(1, (p - kingStart) / (1 - kingStart));
+          this.runWarriorDuelSequence({
+            attStartPos: anim.isCapture ? anim.capW : anim.toW,
+            arenaCenter: anim.checkKingW,
+            finalLandPos: anim.toW,
+            defenderMesh: anim.checkKingMesh,
+            defenderColor: kingVictimColor,
+            fx: dc.fx,
+            fz: dc.fz,
+            sx: dc.sx,
+            sz: dc.sz,
+            dp,
+            stepDt,
+            moveMode,
+            isRoyalFinisher: true,
+            anim,
+          });
+        }
+      } else if (anim.isEnPassant) {
         // Flank Pass-By Ambush Choreography
         const len = Math.hypot(anim.dx, anim.dz) || 1;
         const fx = anim.dx / len;
@@ -2185,6 +2804,7 @@ export class Arena3D {
           anim.fromW.z + anim.dz * sprintT
         );
         attBB.rotation.z = -0.14 * atkScreenDir * Math.sin(sprintT * Math.PI);
+        this.orientStandeeForCombat(anim.attackerMesh, anim.defenderMesh ? anim.defenderMesh.position : null, 0.38);
 
         if (p >= 0.34 && p <= 0.56) {
           const st = (p - 0.34) / 0.22;
@@ -2192,7 +2812,7 @@ export class Arena3D {
           attArm.rotation.z = (1.1 - 2.65 * st) * atkScreenDir;
           if (attTrail) {
             attTrail.visible = true;
-            anim.attackerMesh.userData.trailMat.opacity = strike * 0.85;
+            anim.attackerMesh.userData.trailMat.opacity = strike * 0.25;
           }
           this.deformWarriorMesh(anim.attackerMesh, 'swing', st * Math.PI, atkScreenDir, strike * 1.25);
           if (!anim.finisherTriggered && p >= 0.44) {
@@ -2236,138 +2856,9 @@ export class Arena3D {
           }
         }
       } else if (anim.isCapture) {
-        // Hyper-Realistic 5-Beat Non-Overlapping On-Ground Martial Duel
+        // Unified 5-Beat Non-Overlapping On-Ground Martial Duel with Crossed Blade-Bind Sparks
         const dc = anim.duelCam;
-        const fx = dc.fx;
-        const fz = dc.fz;
-        const sx = dc.sx;
-        const sz = dc.sz;
-        const atkScreenDir = this.getScreenDir(fx, fz);
-        const attBB = anim.attackerMesh.userData.billboardGroup;
-        const attArm = anim.attackerMesh.userData.swordArm;
-        const attShieldArm = anim.attackerMesh.userData.shieldArm;
-        const attTrail = anim.attackerMesh.userData.weaponTrail;
-
-        // Wide Ground Combat Stance: 1.68 units apart so silhouettes NEVER clip!
-        const atkReadyX = anim.capW.x - fx * 0.84;
-        const atkReadyZ = anim.capW.z - fz * 0.84;
-        const defReadyX = anim.capW.x + fx * 0.84;
-        const defReadyZ = anim.capW.z + fz * 0.84;
-
-        if (p >= 0.13 && p < 0.85) {
-          this.setGroundCombatMode(anim.attackerMesh, true, atkScreenDir);
-          if (anim.defenderMesh) this.setGroundCombatMode(anim.defenderMesh, true, -atkScreenDir);
-        } else {
-          this.setGroundCombatMode(anim.attackerMesh, false, atkScreenDir);
-        }
-
-        if (p < 0.18) {
-          // Beat 1: Sprint onto arena & skid into low martial guard
-          const t = easeOutCubic(p / 0.18);
-          anim.attackerMesh.position.x = anim.fromW.x + (atkReadyX - anim.fromW.x) * t;
-          anim.attackerMesh.position.z = anim.fromW.z + (atkReadyZ - anim.fromW.z) * t;
-          anim.attackerMesh.position.y = 0.02 + Math.abs(Math.sin(p * Math.PI * 8)) * 0.075;
-          attBB.rotation.z = -0.15 * atkScreenDir * t;
-          if (attArm) attArm.rotation.z = 0.65 * atkScreenDir * t;
-          if (attTrail) attTrail.visible = false;
-          this.deformWarriorMesh(anim.attackerMesh, moveMode, p * Math.PI * 8, atkScreenDir, 1.15);
-        } else if (p < 0.35) {
-          // Beat 2: Forward lunge + Overhead Armored Arm Strike into Defender's Shield
-          const t = (p - 0.18) / 0.17;
-          const strike = Math.sin(t * Math.PI);
-          anim.attackerMesh.position.set(
-            atkReadyX + fx * 0.18 * strike + sx * 0.12 * strike,
-            0.02 + strike * 0.045,
-            atkReadyZ + fz * 0.18 * strike + sz * 0.12 * strike
-          );
-          attBB.rotation.z = -0.18 * atkScreenDir * strike;
-          if (attArm) attArm.rotation.z = (0.95 - 2.45 * t) * atkScreenDir;
-          if (attShieldArm) attShieldArm.position.z = 0.15;
-          if (attTrail) {
-            attTrail.visible = t > 0.18 && t < 0.85;
-            anim.attackerMesh.userData.trailMat.opacity = strike * 0.78;
-          }
-          this.deformWarriorMesh(anim.attackerMesh, 'swing', t * Math.PI, atkScreenDir, strike * 1.2);
-          if (!anim.clash1Triggered && p >= 0.25) {
-            anim.clash1Triggered = true;
-            anim.hitstopTimer = 0.04;
-            this.spawnClash3D(anim.capW.x + fx * 0.14, anim.capW.z + fz * 0.14, anim.ev.attacker_color, false, 'light');
-            this.spawnShieldFlash(anim.capW.x + fx * 0.46, 0.72, anim.capW.z + fz * 0.46, 0x93c5fd);
-            this.spawnDust3D(atkReadyX, atkReadyZ, 4, 0.32);
-            if (anim.onImpact) anim.onImpact('clash1');
-          }
-        } else if (p < 0.52) {
-          // Beat 3: Defender Counter-Riposte -> Attacker crouches into Guard, Parries on Shield & Slides Back!
-          const t = (p - 0.35) / 0.17;
-          const weave = Math.sin(t * Math.PI);
-          anim.attackerMesh.position.set(
-            atkReadyX - fx * 0.14 * weave - sx * 0.16 * weave,
-            0.02,
-            atkReadyZ - fz * 0.14 * weave - sz * 0.16 * weave
-          );
-          anim.attackerMesh.scale.set(1 + 0.07 * weave, 1 - 0.14 * weave, 1);
-          attBB.rotation.z = 0.14 * atkScreenDir * weave;
-          if (attArm) attArm.rotation.z = 0.90 * atkScreenDir * weave;
-          if (attShieldArm) {
-            attShieldArm.position.x = (0.20 + 0.08 * weave) * atkScreenDir;
-            attShieldArm.position.z = 0.24;
-          }
-          if (attTrail) attTrail.visible = false;
-          this.deformWarriorMesh(anim.attackerMesh, 'guard', t * Math.PI, atkScreenDir, weave * 1.1);
-          if (!anim.clash2Triggered && p >= 0.43) {
-            anim.clash2Triggered = true;
-            anim.hitstopTimer = 0.04;
-            this.spawnClash3D(anim.capW.x - fx * 0.14, anim.capW.z - fz * 0.14, anim.ev.captured_color || anim.ev.attacker_color, false, 'light');
-            this.spawnShieldFlash(anim.capW.x - fx * 0.46, 0.66, anim.capW.z - fz * 0.46, 0xffd700);
-            this.spawnDust3D(atkReadyX - fx * 0.14, atkReadyZ - fz * 0.14, 4, 0.32);
-            if (anim.onImpact) anim.onImpact('clash2');
-          }
-        } else if (p < 0.74) {
-          // Beat 4: Shield Bash Guard-Break -> Bullet-Time Decisive Blade Finisher!
-          const t = easeOutCubic((p - 0.52) / 0.22);
-          const lunge = Math.sin(t * Math.PI);
-          anim.attackerMesh.position.set(
-            atkReadyX + fx * 0.25 * lunge,
-            0.02 + lunge * 0.14,
-            atkReadyZ + fz * 0.25 * lunge
-          );
-          anim.attackerMesh.scale.setScalar(1 + 0.08 * lunge);
-          attBB.rotation.z = -0.24 * atkScreenDir * lunge;
-          if (attArm) attArm.rotation.z = (1.25 - 2.95 * t) * atkScreenDir;
-          if (attShieldArm) attShieldArm.position.x = (0.14 + 0.16 * (1 - t)) * atkScreenDir;
-          if (attTrail) {
-            attTrail.visible = t > 0.15;
-            anim.attackerMesh.userData.trailMat.opacity = Math.max(0.2, lunge) * 0.96;
-          }
-          this.deformWarriorMesh(anim.attackerMesh, 'swing', t * Math.PI, atkScreenDir, lunge * 1.45);
-
-          if (!anim.guardBreakTriggered && p >= 0.56) {
-            anim.guardBreakTriggered = true;
-            this.spawnShieldFlash(anim.capW.x + fx * 0.38, 0.68, anim.capW.z + fz * 0.38, 0xff6b35);
-            this.spawnDust3D(atkReadyX, atkReadyZ, 4, 0.30);
-          }
-
-          if (!anim.finisherTriggered && p >= 0.64) {
-            anim.finisherTriggered = true;
-            anim.hitstopTimer = 0.085;
-            this.spawnClash3D(anim.capW.x + fx * 0.24, anim.capW.z + fz * 0.24, anim.ev.attacker_color, anim.isReveal, 'heavy');
-            if (anim.onImpact) anim.onImpact('finisher');
-          }
-        } else {
-          // Beat 5: Victor lowers blade, marches onto captured tile & remounts plinth
-          const stepT = easeInOutQuad(Math.min(1, (p - 0.74) / 0.14));
-          anim.attackerMesh.position.set(
-            atkReadyX + (anim.toW.x - atkReadyX) * stepT,
-            0.02 + Math.sin(stepT * Math.PI) * 0.045,
-            atkReadyZ + (anim.toW.z - atkReadyZ) * stepT
-          );
-          attBB.rotation.z = 0;
-          if (attArm) attArm.rotation.z = -0.32 * atkScreenDir;
-          if (attTrail) attTrail.visible = false;
-          anim.attackerMesh.scale.setScalar(1.0);
-          this.deformWarriorMesh(anim.attackerMesh, stepT < 1 ? 'march' : 'idle', stepT * Math.PI * 2, atkScreenDir, 0.8);
-        }
-
+        const atkScreenDir = this.getScreenDir(dc.fx, dc.fz);
         if (anim.isReveal && !anim.morphedQueen && p >= 0.54) {
           anim.morphedQueen = true;
           this.spawnReveal3D(anim.attackerMesh.position.x, anim.attackerMesh.position.z);
@@ -2380,103 +2871,22 @@ export class Arena3D {
           this.vfxGroup.add(queenMesh);
           anim.attackerMesh = queenMesh;
         }
-
-        if (anim.defenderMesh) {
-          this.orientStandeeTowardCamera(anim.defenderMesh);
-          const defBB = anim.defenderMesh.userData.billboardGroup;
-          const defArm = anim.defenderMesh.userData.swordArm;
-          const defShieldArm = anim.defenderMesh.userData.shieldArm;
-          const defTrail = anim.defenderMesh.userData.weaponTrail;
-
-          if (p < 0.18) {
-            const t = easeOutCubic(p / 0.18);
-            anim.defenderMesh.position.set(
-              anim.capW.x + (defReadyX - anim.capW.x) * t,
-              0.02,
-              anim.capW.z + (defReadyZ - anim.capW.z) * t
-            );
-            this.deformWarriorMesh(anim.defenderMesh, 'guard', this.elapsedTotal * 2.5, -atkScreenDir, 0.85);
-          } else if (p < 0.35) {
-            // Brace shield on Beat 2 Clash
-            const t = (p - 0.18) / 0.17;
-            const rec = Math.sin(t * Math.PI);
-            anim.defenderMesh.position.set(
-              defReadyX + fx * 0.16 * rec + sx * 0.08 * rec,
-              0.02,
-              defReadyZ + fz * 0.16 * rec + sz * 0.08 * rec
-            );
-            defBB.rotation.z = -0.14 * atkScreenDir * rec;
-            if (defArm) defArm.rotation.z = 0.72 * atkScreenDir * rec;
-            if (defShieldArm) defShieldArm.position.z = 0.25;
-            if (defTrail) defTrail.visible = false;
-            this.deformWarriorMesh(anim.defenderMesh, 'guard', t * Math.PI, -atkScreenDir, 1.15);
-          } else if (p < 0.52) {
-            // Beat 3: Defender steps into furious Counter-Slash
-            const t = (p - 0.35) / 0.17;
-            const ctr = Math.sin(t * Math.PI);
-            anim.defenderMesh.position.set(
-              defReadyX - fx * 0.18 * ctr - sx * 0.10 * ctr,
-              0.02 + ctr * 0.05,
-              defReadyZ - fz * 0.18 * ctr - sz * 0.10 * ctr
-            );
-            defBB.rotation.z = 0.20 * atkScreenDir * ctr;
-            if (defArm) defArm.rotation.z = (-1.05 + 2.55 * t) * atkScreenDir;
-            if (defTrail) {
-              defTrail.visible = t > 0.18 && t < 0.85;
-              anim.defenderMesh.userData.trailMat.opacity = ctr * 0.82;
-            }
-            this.deformWarriorMesh(anim.defenderMesh, 'swing', t * Math.PI, -atkScreenDir, ctr * 1.2);
-          } else if (p < 0.64) {
-            // Guard broken staggered pause before final blow
-            const bt = (p - 0.52) / 0.12;
-            anim.defenderMesh.position.set(defReadyX + fx * 0.10 * bt, 0.02, defReadyZ + fz * 0.10 * bt);
-            defBB.rotation.z = -0.18 * atkScreenDir * bt;
-            if (defArm) defArm.rotation.z = 0.55 * atkScreenDir;
-            if (defTrail) defTrail.visible = false;
-            this.deformWarriorMesh(anim.defenderMesh, 'hit', bt * Math.PI, -atkScreenDir, 0.85);
-          } else if (p < 0.80) {
-            // Disarm, stagger backward & heavy ground collapse
-            const ft = easeOutCubic((p - 0.64) / 0.16);
-            if (!anim.disarmTriggered && p >= 0.66) {
-              anim.disarmTriggered = true;
-              if (anim.defenderMesh.userData.duelGearGroup) {
-                if (defArm) defArm.visible = false;
-                if (defShieldArm) defShieldArm.visible = false;
-              }
-              this.spawnDroppedGear(
-                anim.defenderMesh.position.x,
-                anim.defenderMesh.position.z,
-                fx,
-                fz,
-                anim.ev.captured_color === 'white'
-              );
-            }
-            anim.defenderMesh.position.set(
-              defReadyX + fx * 0.44 * ft,
-              0.02 + (ft < 0.35 ? Math.sin((ft / 0.35) * Math.PI) * 0.09 : 0),
-              defReadyZ + fz * 0.44 * ft
-            );
-            this.deformWarriorMesh(anim.defenderMesh, ft < 0.55 ? 'stagger' : 'collapse', ft * Math.PI * 1.4, -atkScreenDir, 1.38);
-            defBB.rotation.z = -1.52 * atkScreenDir * ft;
-            defBB.rotation.x = -0.44 * ft;
-            anim.defenderMesh.userData.shadowDisc.scale.setScalar(1 + 0.45 * ft);
-
-            if (!anim.fallDustTriggered && p >= 0.74) {
-              anim.fallDustTriggered = true;
-              this.spawnDust3D(anim.defenderMesh.position.x, anim.defenderMesh.position.z, 9, 0.44);
-              this.spawnDissolveEmbers(anim.defenderMesh.position.x, anim.defenderMesh.position.z, anim.ev.captured_color === 'white');
-            }
-          } else if (p < 0.91) {
-            const fadeT = (p - 0.80) / 0.11;
-            defBB.rotation.z = -1.52 * atkScreenDir;
-            defBB.rotation.x = -0.44;
-            this.setStandeeOpacity(anim.defenderMesh, 1.0 - fadeT);
-            anim.defenderMesh.position.y = 0.02 - 0.04 * fadeT;
-          } else {
-            anim.defenderMesh.visible = false;
-          }
-        }
-
+        this.runWarriorDuelSequence({
+          attStartPos: anim.fromW,
+          arenaCenter: anim.capW,
+          finalLandPos: anim.toW,
+          defenderMesh: anim.defenderMesh,
+          defenderColor: anim.ev.captured_color || anim.ev.attacker_color,
+          fx: dc.fx,
+          fz: dc.fz,
+          sx: dc.sx,
+          sz: dc.sz,
+          dp: p,
+          stepDt,
+          moveMode,
+          isRoyalFinisher: false,
+          anim,
+        });
         if (anim.isCheck && anim.checkKingW && !anim.checkTriggered && p >= 0.82) {
           anim.checkTriggered = true;
           this.spawnCheckThreatPulse(anim.checkKingW.x, anim.checkKingW.z, anim.isCheckmate);
@@ -2592,7 +3002,9 @@ export class Arena3D {
         }
       }
 
-      this.orientStandeeTowardCamera(anim.attackerMesh);
+      if (!anim.isCapture && !anim.isCheckmate && !anim.isEnPassant) {
+        this.orientStandeeTowardCamera(anim.attackerMesh);
+      }
 
       if (anim.rookMesh && anim.rookFromW && anim.rookToW) {
         const rt = easeInOutQuad(Math.max(0, Math.min(1, (p - 0.08) / 0.78)));
@@ -2617,12 +3029,16 @@ export class Arena3D {
           this.camera.fov = this.baseFov;
           this.camera.updateProjectionMatrix();
         }
-        this.setCombatStageFocus(0, null);
+        this.dragActive = null;
+    this.dragCandidate = null;
+    if (this.dragHoverRing) this.dragHoverRing.visible = false;
+    this.setCombatStageFocus(0, null);
         if (this.duelVignette) this.duelVignette.classList.remove('active');
         this.controls.enabled = false;
         this.cameraNudgeTarget.set(0, 0, 0);
         this.vfxGroup.remove(anim.attackerMesh);
         if (anim.defenderMesh) this.vfxGroup.remove(anim.defenderMesh);
+        if (anim.checkKingMesh) this.vfxGroup.remove(anim.checkKingMesh);
         if (anim.rookMesh) this.vfxGroup.remove(anim.rookMesh);
         const cb = anim.onComplete;
         this.activeAnim = null;

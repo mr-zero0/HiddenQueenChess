@@ -112,6 +112,7 @@ class HiddenQueen3DApp {
   constructor() {
     this.audio = new CombatAudio();
     this.sessionId = localStorage.getItem('hq_chess_session') || '';
+    this.sessionToken = localStorage.getItem('hq_chess_token') || '';
     this.game = null;
     this.flipped = false;
     this.themeIdx = 0;
@@ -120,6 +121,8 @@ class HiddenQueen3DApp {
     this.selectedSq = null;
     this.pendingPromoMoves = [];
     this.isBusy = false;
+    this.viewPly = null;
+    this.lastLiveBanner = null;
 
     this.whiteClock = 600;
     this.blackClock = 600;
@@ -129,7 +132,11 @@ class HiddenQueen3DApp {
     this.arena = new Arena3D(this.els.arena3d, this.els.calloutLayer, {
       onSquareClick: (r, c) => this.handleSquareTap(r, c),
       onSquareHover: (sq) => this.handleSquareHover(sq),
+      canDragSquare: (r, c) => this.canDragFrom(r, c),
+      onDragStart: (r, c) => this.handleDragStart(r, c),
+      onDragDrop: (fromSq, toSq) => this.handleDragDrop(fromSq, toSq),
     });
+    this.initMiniBoardDrag();
 
     this.startNewGame();
   }
@@ -177,7 +184,16 @@ class HiddenQueen3DApp {
       btnResign: $('btnResign'),
       btnSoundDesktop: $('btnSoundDesktop'),
       btnSoundMobile: $('btnSoundMobile'),
+      btnPrevMove: $('btnPrevMove'),
+      btnNextMove: $('btnNextMove'),
+      btnLiveMove: $('btnLiveMove'),
+      btnPrevMoveMobile: $('btnPrevMoveMobile'),
+      btnNextMoveMobile: $('btnNextMoveMobile'),
       btnToggleDrawer: $('btnToggleDrawer'),
+      hqPromptCard: $('hqPromptCard'),
+      hqPromptTitle: $('hqPromptTitle'),
+      hqPromptSub: $('hqPromptSub'),
+      btnPromptAutoHq: $('btnPromptAutoHq'),
     };
 
     if (window.innerWidth <= 960) {
@@ -191,6 +207,7 @@ class HiddenQueen3DApp {
     $('btnUndoMobile').onclick = () => this.undoMove();
     $('btnAutoHqDesktop').onclick = () => this.autoPickHQ();
     $('btnAutoHqMobile').onclick = () => this.autoPickHQ();
+    if (this.els.btnPromptAutoHq) this.els.btnPromptAutoHq.onclick = () => this.autoPickHQ();
     $('btnFlipDesktop').onclick = () => this.toggleFlip();
     $('btnFlipMobile').onclick = () => this.toggleFlip();
 
@@ -206,6 +223,30 @@ class HiddenQueen3DApp {
     $('btnDeclineDraw').onclick = () => this.respondDraw('decline');
     this.els.btnSoundDesktop.onclick = () => this.toggleSound();
     this.els.btnSoundMobile.onclick = () => this.toggleSound();
+
+    if (this.els.btnPrevMove) this.els.btnPrevMove.onclick = () => this.stepHistory(-1);
+    if (this.els.btnNextMove) this.els.btnNextMove.onclick = () => this.stepHistory(1);
+    if (this.els.btnLiveMove) this.els.btnLiveMove.onclick = () => this.jumpToLive();
+    if (this.els.btnPrevMoveMobile) this.els.btnPrevMoveMobile.onclick = () => this.stepHistory(-1);
+    if (this.els.btnNextMoveMobile) this.els.btnNextMoveMobile.onclick = () => this.stepHistory(1);
+
+    window.addEventListener('keydown', (e) => {
+      const tag = document.activeElement?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        this.stepHistory(-1);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        this.stepHistory(1);
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        this.jumpToPly(0);
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        this.jumpToLive();
+      }
+    });
 
     this.els.btnToggleDrawer.onclick = () => {
       const collapsed = this.els.commandPanel.classList.toggle('collapsed-mobile');
@@ -224,16 +265,25 @@ class HiddenQueen3DApp {
   }
 
   async api(path, body) {
+    const headers = { 'Content-Type': 'application/json' };
+    if (this.sessionToken) {
+      headers['X-Session-Token'] = this.sessionToken;
+    }
     const res = await fetch(path, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(body),
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.detail || `Request failed (${res.status})`);
     }
-    return res.json();
+    const data = await res.json();
+    if (data?.session_token) {
+      this.sessionToken = data.session_token;
+      localStorage.setItem('hq_chess_token', this.sessionToken);
+    }
+    return data;
   }
 
   startClockTicker() {
@@ -298,6 +348,7 @@ class HiddenQueen3DApp {
     if (this.isBusy) return;
     this.isBusy = true;
     this.selectedSq = null;
+    this.renderHistoryNav();
     try {
       const data = await this.api('/api/game/move', {
         session_id: this.sessionId,
@@ -313,6 +364,7 @@ class HiddenQueen3DApp {
     } finally {
       this.isBusy = false;
       this.renderClocks();
+      this.renderHistoryNav();
     }
   }
 
@@ -338,11 +390,13 @@ class HiddenQueen3DApp {
       }
 
       this.audio.playMove();
+      this.viewPly = null;
       this.game = data;
       this.arena.syncHighlights(data, null);
       this.renderMiniBoards();
       this.renderHUD();
       this.renderMoveLog();
+      this.renderHistoryNav();
 
       this.arena.startMoveAnimation(
         ev,
@@ -401,6 +455,7 @@ class HiddenQueen3DApp {
     this.renderMiniBoards();
     this.renderHUD();
     this.renderClocks();
+    this.renderHqPrompt();
   }
 
   cycleTheme() {
@@ -468,14 +523,137 @@ class HiddenQueen3DApp {
     this.els.btnSoundMobile.innerHTML = icon;
   }
 
+  getDisplayState() {
+    if (!this.game) return null;
+    const tl = this.game.timeline || [];
+    const maxPly = Math.max(0, tl.length - 1);
+    if (this.viewPly === null || this.viewPly >= maxPly || tl.length === 0) {
+      return {
+        ...this.game,
+        _viewPly: maxPly,
+        _maxPly: maxPly,
+        _isReviewing: false,
+      };
+    }
+    const snap = tl[Math.max(0, Math.min(maxPly, this.viewPly))];
+    return {
+      ...this.game,
+      grid: snap.grid,
+      last_move_squares: snap.last_move_squares,
+      king_in_check_sq: snap.king_in_check_sq,
+      turn: snap.turn,
+      _viewPly: this.viewPly,
+      _maxPly: maxPly,
+      _isReviewing: true,
+    };
+  }
+
+  stepHistory(delta) {
+    if (!this.game || this.isBusy) return;
+    const tl = this.game.timeline || [];
+    if (tl.length <= 1) return;
+    const maxPly = tl.length - 1;
+    const curPly = this.viewPly === null ? maxPly : this.viewPly;
+    const nextPly = Math.max(0, Math.min(maxPly, curPly + delta));
+    if (nextPly === curPly) return;
+    this.jumpToPly(nextPly);
+  }
+
+  jumpToLive() {
+    if (!this.game || this.isBusy) return;
+    const tl = this.game.timeline || [];
+    if (tl.length === 0) return;
+    this.jumpToPly(tl.length - 1);
+  }
+
+  jumpToPly(ply) {
+    if (!this.game || this.isBusy) return;
+    const tl = this.game.timeline || [];
+    if (tl.length === 0) return;
+    const maxPly = tl.length - 1;
+    const clamped = Math.max(0, Math.min(maxPly, ply));
+    this.viewPly = clamped >= maxPly ? null : clamped;
+    this.selectedSq = null;
+
+    const disp = this.getDisplayState();
+    this.audio.playMove();
+    this.arena.clearAnimations();
+    this.arena.syncBoardPieces(disp.grid);
+    this.arena.syncHighlights(disp, null);
+    this.renderMiniBoards();
+    this.renderMoveLog();
+    this.renderHistoryNav();
+
+    if (disp._isReviewing) {
+      this.els.gameOverModal.classList.add('hidden');
+      const snap = tl[clamped];
+      const moveLabel = snap?.san ? `Move ${clamped}: ${snap.san}` : `Start Position`;
+      this.els.statusBanner.textContent = `Reviewing ${moveLabel} (${clamped}/${maxPly}) — press ▶ or Live`;
+      this.els.statusBanner.className = 'status-banner tone-blue';
+    } else {
+      if (this.lastLiveBanner) {
+        this.els.statusBanner.textContent = this.lastLiveBanner.text;
+        this.els.statusBanner.className = `status-banner tone-${this.lastLiveBanner.tone || 'gold'}`;
+      }
+      if (this.game.state === 'GAME_OVER') {
+        this.els.gameOverTitle.textContent = this.game.game_over_reason || 'Game Over';
+        this.els.gameOverModal.classList.remove('hidden');
+      }
+    }
+  }
+
+  renderHistoryNav() {
+    if (!this.game) return;
+    const tl = this.game.timeline || [];
+    const maxPly = Math.max(0, tl.length - 1);
+    const curPly = this.viewPly === null ? maxPly : this.viewPly;
+    const canPrev = !this.isBusy && maxPly > 0 && curPly > 0;
+    const canNext = !this.isBusy && maxPly > 0 && curPly < maxPly;
+    const isReviewing = curPly < maxPly;
+
+    if (this.els.btnPrevMove) this.els.btnPrevMove.disabled = !canPrev;
+    if (this.els.btnNextMove) this.els.btnNextMove.disabled = !canNext;
+    if (this.els.btnPrevMoveMobile) this.els.btnPrevMoveMobile.disabled = !canPrev;
+    if (this.els.btnNextMoveMobile) this.els.btnNextMoveMobile.disabled = !canNext;
+    if (this.els.btnLiveMove) this.els.btnLiveMove.classList.toggle('hidden', !isReviewing);
+  }
+
+  renderHqPrompt() {
+    const card = this.els.hqPromptCard;
+    if (!card || !this.game) return;
+    const isWhitePick = this.game.state === 'SELECT_WHITE_HQ';
+    const isBlackPick = this.game.state === 'SELECT_BLACK_HQ';
+    if ((!isWhitePick && !isBlackPick) || this.viewPly !== null) {
+      card.classList.add('hidden');
+      return;
+    }
+
+    card.classList.remove('hidden');
+    // Always keep the prompt card on the side opposite the highlighted pawn rank
+    const pawnsAtBottom = isWhitePick ? !this.flipped : this.flipped;
+    card.classList.toggle('bottom-anchor', !pawnsAtBottom);
+
+    if (isWhitePick) {
+      this.els.hqPromptTitle.textContent = 'Crown Your White Hidden Queen';
+      this.els.hqPromptSub.textContent = 'Tap any glowing gold White pawn on Rank 2 to disguise it as your Queen.';
+    } else {
+      this.els.hqPromptTitle.textContent = 'Crown Your Black Hidden Queen';
+      this.els.hqPromptSub.textContent = 'Player 2: Tap any glowing gold Black pawn on Rank 7 to disguise it as your Queen.';
+    }
+  }
+
   applyState(data) {
+    this.viewPly = null;
     this.game = data;
+    if (data.banner) this.lastLiveBanner = data.banner;
     this.arena.syncBoardPieces(data.grid);
     this.arena.syncHighlights(data, this.selectedSq);
     this.renderMiniBoards();
     this.renderHUD();
     this.renderClocks();
     this.renderMoveLog();
+    this.renderHistoryNav();
+    this.renderHqPrompt();
 
     if (data.banner) {
       this.els.statusBanner.textContent = data.banner.text;
@@ -491,13 +669,21 @@ class HiddenQueen3DApp {
   }
 
   handleSquareHover(sq) {
-    if (!this.game || !sq) {
+    this.arena.setCandidateHover(sq);
+    const disp = this.getDisplayState();
+    if (!disp || !sq) {
       this.els.pieceTooltip.classList.add('hidden');
       return;
     }
-    const p = this.game.grid[sq.row][sq.col];
+    const p = disp.grid[sq.row][sq.col];
     if (!p) {
       this.els.pieceTooltip.classList.add('hidden');
+      return;
+    }
+    const hqSelectRank = disp.state === 'SELECT_WHITE_HQ' ? 6 : disp.state === 'SELECT_BLACK_HQ' ? 1 : -1;
+    if (!disp._isReviewing && hqSelectRank === sq.row && p.display_type === 'pawn') {
+      this.els.pieceTooltip.textContent = `★ Tap to crown ${sqToAlg(sq.row, sq.col)} as Hidden Queen`;
+      this.els.pieceTooltip.classList.remove('hidden');
       return;
     }
     const colorLabel = p.color === 'white' ? 'White' : 'Black';
@@ -507,8 +693,144 @@ class HiddenQueen3DApp {
     this.els.pieceTooltip.classList.remove('hidden');
   }
 
+  canDragFrom(r, c) {
+    if (!this.game || this.isBusy) return false;
+    const disp = this.getDisplayState();
+    if (!disp || disp._isReviewing || this.game.state !== 'PLAYING') return false;
+    if (this.game.game_mode === 'ai' && this.game.turn !== 'white') return false;
+    const p = this.game.grid[r]?.[c];
+    if (!p || p.color !== this.game.turn) return false;
+    return this.game.legal_moves.some((m) => m.from_sq[0] === r && m.from_sq[1] === c);
+  }
+
+  handleDragStart(r, c) {
+    if (!this.canDragFrom(r, c)) return;
+    this.selectedSq = [r, c];
+    this.arena.syncHighlights(this.game, this.selectedSq);
+    this.renderMiniBoards();
+  }
+
+  handleDragDrop(fromSq, toSq) {
+    if (!fromSq || !toSq || !this.game || this.isBusy) return false;
+    const disp = this.getDisplayState();
+    if (!disp || disp._isReviewing || this.game.state !== 'PLAYING') return false;
+
+    const matches = this.game.legal_moves.filter(
+      (m) =>
+        m.from_sq[0] === fromSq.row &&
+        m.from_sq[1] === fromSq.col &&
+        m.to_sq[0] === toSq.row &&
+        m.to_sq[1] === toSq.col
+    );
+    if (matches.length === 0) {
+      if (fromSq.row === toSq.row && fromSq.col === toSq.col) {
+        this.selectedSq = [fromSq.row, fromSq.col];
+      } else {
+        this.selectedSq = null;
+      }
+      this.arena.syncHighlights(this.game, this.selectedSq);
+      this.renderMiniBoards();
+      return false;
+    }
+
+    if (matches.length > 1 && matches.some((m) => m.promotion_choice)) {
+      this.openPromotionModal(matches);
+    } else {
+      this.submitMove([fromSq.row, fromSq.col], [toSq.row, toSq.col], matches[0].promotion_choice || null);
+    }
+    return true;
+  }
+
+  initMiniBoardDrag() {
+    this.miniDrag = null;
+    this._suppressMiniClickUntil = 0;
+
+    const boards = [this.els.miniBoardDesktop, this.els.miniBoardMobile].filter(Boolean);
+    for (const boardEl of boards) {
+      boardEl.addEventListener('pointerdown', (e) => {
+        if (e.button !== undefined && e.button !== 0 && e.pointerType === 'mouse') return;
+        const sqEl = e.target.closest('.mini-sq');
+        if (!sqEl) return;
+        const r = Number(sqEl.dataset.row);
+        const c = Number(sqEl.dataset.col);
+        this.miniDrag = { boardEl, r, c, startX: e.clientX, startY: e.clientY, dragging: false, ghost: null };
+      });
+    }
+
+    const resolveBoardSq = (boardEl, clientX, clientY) => {
+      const rect = boardEl.getBoundingClientRect();
+      if (clientX < rect.left || clientX > rect.right || clientY < rect.top || clientY > rect.bottom) return null;
+      const dispC = Math.max(0, Math.min(7, Math.floor(((clientX - rect.left) / rect.width) * 8)));
+      const dispR = Math.max(0, Math.min(7, Math.floor(((clientY - rect.top) / rect.height) * 8)));
+      return {
+        row: this.flipped ? 7 - dispR : dispR,
+        col: this.flipped ? 7 - dispC : dispC,
+      };
+    };
+
+    window.addEventListener('pointermove', (e) => {
+      const d = this.miniDrag;
+      if (!d) return;
+      if (!d.dragging) {
+        const dist = Math.hypot(e.clientX - d.startX, e.clientY - d.startY);
+        if (dist > 6 && this.canDragFrom(d.r, d.c)) {
+          d.dragging = true;
+          const piece = this.game?.grid?.[d.r]?.[d.c];
+          if (piece) {
+            const ghost = document.createElement('img');
+            ghost.className = 'mini-drag-ghost';
+            ghost.src = `/assets/images/${piece.color}-${piece.display_type}-alt.png`;
+            ghost.draggable = false;
+            document.body.appendChild(ghost);
+            d.ghost = ghost;
+          }
+          this.handleDragStart(d.r, d.c);
+        }
+      }
+      if (d.dragging) {
+        if (d.ghost) {
+          d.ghost.style.left = `${e.clientX}px`;
+          d.ghost.style.top = `${e.clientY}px`;
+        }
+        const hov = resolveBoardSq(d.boardEl, e.clientX, e.clientY);
+        d.boardEl.querySelectorAll('.mini-sq.drag-target').forEach((el) => el.classList.remove('drag-target'));
+        if (hov) {
+          const targetEl = d.boardEl.querySelector(`.mini-sq[data-row="${hov.row}"][data-col="${hov.col}"]`);
+          if (targetEl) targetEl.classList.add('drag-target');
+        }
+      }
+    });
+
+    const finishMiniDrag = (e) => {
+      const d = this.miniDrag;
+      if (!d) return;
+      this.miniDrag = null;
+      if (d.ghost) d.ghost.remove();
+      d.boardEl.querySelectorAll('.mini-sq.drag-target').forEach((el) => el.classList.remove('drag-target'));
+      if (!d.dragging) return;
+      this._suppressMiniClickUntil = performance.now() + 90;
+      const dropSq = resolveBoardSq(d.boardEl, e.clientX, e.clientY);
+      if (dropSq) {
+        this.handleDragDrop({ row: d.r, col: d.c }, dropSq);
+      } else {
+        this.selectedSq = null;
+        this.arena.syncHighlights(this.game, null);
+        this.renderMiniBoards();
+      }
+    };
+
+    window.addEventListener('pointerup', finishMiniDrag);
+    window.addEventListener('pointercancel', finishMiniDrag);
+  }
+
   handleSquareTap(r, c) {
     if (!this.game || this.isBusy) return;
+    const disp = this.getDisplayState();
+    if (disp && disp._isReviewing) {
+      this.els.statusBanner.textContent = `Reviewing move ${disp._viewPly}/${disp._maxPly} — press ▶ or Live to resume play`;
+      this.els.statusBanner.className = 'status-banner tone-blue';
+      return;
+    }
 
     if (this.game.state === 'SELECT_WHITE_HQ' || this.game.state === 'SELECT_BLACK_HQ') {
       const activeColor = this.game.state === 'SELECT_WHITE_HQ' ? 'white' : 'black';
@@ -553,16 +875,16 @@ class HiddenQueen3DApp {
   }
 
   renderMiniBoards() {
-    if (!this.game) return;
+    const g = this.getDisplayState();
+    if (!g) return;
     const targets = [this.els.miniBoardDesktop, this.els.miniBoardMobile].filter(Boolean);
     if (targets.length === 0) return;
 
-    const g = this.game;
-    const hqRank = g.state === 'SELECT_WHITE_HQ' ? 6 : g.state === 'SELECT_BLACK_HQ' ? 1 : -1;
+    const hqRank = !g._isReviewing && g.state === 'SELECT_WHITE_HQ' ? 6 : !g._isReviewing && g.state === 'SELECT_BLACK_HQ' ? 1 : -1;
     const lastSet = new Set((g.last_move_squares || []).map((sq) => `${sq[0]},${sq[1]}`));
 
     const targetMap = new Map();
-    if (this.selectedSq && g.state === 'PLAYING') {
+    if (!g._isReviewing && this.selectedSq && g.state === 'PLAYING') {
       const [sr, sc] = this.selectedSq;
       for (const m of g.legal_moves) {
         if (m.from_sq[0] === sr && m.from_sq[1] === sc) {
@@ -582,6 +904,8 @@ class HiddenQueen3DApp {
 
           const sq = document.createElement('div');
           sq.className = `mini-sq ${(r + c) % 2 === 0 ? 'light' : 'dark'}`;
+          sq.dataset.row = r;
+          sq.dataset.col = c;
           if (r === hqRank) sq.classList.add('hq-candidate');
           if (lastSet.has(key)) sq.classList.add('last-move');
           if (this.selectedSq && this.selectedSq[0] === r && this.selectedSq[1] === c) {
@@ -615,7 +939,10 @@ class HiddenQueen3DApp {
             sq.appendChild(ind);
           }
 
-          sq.onclick = () => this.handleSquareTap(r, c);
+          sq.onclick = () => {
+            if (performance.now() < (this._suppressMiniClickUntil || 0)) return;
+            this.handleSquareTap(r, c);
+          };
           boardEl.appendChild(sq);
         }
       }
@@ -697,6 +1024,7 @@ class HiddenQueen3DApp {
     const list = this.els.moveLogList;
     const pairs = this.game.move_history || [];
     const totalPlies = pairs.reduce((acc, p) => acc + (p[1] ? 2 : 1), 0);
+    const activePly = this.viewPly === null ? totalPlies : this.viewPly;
     this.els.moveCountBadge.textContent = `${totalPlies} ${totalPlies === 1 ? 'move' : 'moves'}`;
 
     if (pairs.length === 0) {
@@ -705,16 +1033,30 @@ class HiddenQueen3DApp {
     }
 
     list.innerHTML = pairs
-      .map(
-        ([w, b], i) => `
+      .map(([w, b], i) => {
+        const wPly = i * 2 + 1;
+        const bPly = i * 2 + 2;
+        const wCell = `<span class="move-san ${activePly === wPly ? 'active-ply' : ''}" data-ply="${wPly}">${w}</span>`;
+        const bCell = b ? `<span class="move-san ${activePly === bPly ? 'active-ply' : ''}" data-ply="${bPly}">${b}</span>` : '<span></span>';
+        return `
         <div class="move-row">
           <span class="move-num">${i + 1}.</span>
-          <span>${w}</span>
-          <span>${b || ''}</span>
-        </div>`
-      )
+          ${wCell}
+          ${bCell}
+        </div>`;
+      })
       .join('');
-    list.scrollTop = list.scrollHeight;
+
+    list.querySelectorAll('.move-san').forEach((el) => {
+      el.onclick = () => this.jumpToPly(Number(el.dataset.ply));
+    });
+
+    const activeEl = list.querySelector('.move-san.active-ply');
+    if (activeEl) {
+      activeEl.scrollIntoView({ block: 'nearest' });
+    } else {
+      list.scrollTop = list.scrollHeight;
+    }
   }
 }
 

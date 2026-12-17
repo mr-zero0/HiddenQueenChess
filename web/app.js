@@ -88,6 +88,13 @@ const THEMES = [
   { id: 'forest', className: 'theme-forest', label: 'Arena: Forest' },
 ];
 
+const PIECE_THEMES = [
+  { id: 'royal', label: 'Pieces: Royal' },
+  { id: 'empire', label: 'Pieces: Empire' },
+  { id: 'jade', label: 'Pieces: Jade' },
+  { id: 'frost', label: 'Pieces: Frost' },
+];
+
 const PIECE_NAMES = {
   pawn: 'Footman (Pawn)',
   rook: 'Citadel Warden (Rook)',
@@ -108,6 +115,7 @@ class HiddenQueen3DApp {
     this.game = null;
     this.flipped = false;
     this.themeIdx = 0;
+    this.pieceThemeIdx = 0;
     this.cameraPreset = 'battle';
     this.selectedSq = null;
     this.pendingPromoMoves = [];
@@ -135,24 +143,38 @@ class HiddenQueen3DApp {
       statusBanner: $('statusBanner'),
       topHud: $('topHud'),
       bottomHud: $('bottomHud'),
+      topHudMobile: $('topHudMobile'),
+      bottomHudMobile: $('bottomHudMobile'),
       topPlayerName: $('topPlayerName'),
       bottomPlayerName: $('bottomPlayerName'),
+      topPlayerNameMobile: $('topPlayerNameMobile'),
+      bottomPlayerNameMobile: $('bottomPlayerNameMobile'),
       topClock: $('topClock'),
       bottomClock: $('bottomClock'),
+      topClockMobile: $('topClockMobile'),
+      bottomClockMobile: $('bottomClockMobile'),
+      miniBoardDesktop: $('miniBoardDesktop'),
+      miniBoardMobile: $('miniBoardMobile'),
       topThinking: $('topThinking'),
       engineBadgeDesktop: $('engineBadgeDesktop'),
       engineBadgeMobile: $('engineBadgeMobile'),
       moveLogList: $('moveLogList'),
       moveCountBadge: $('moveCountBadge'),
       promotionModal: $('promotionModal'),
+      drawOfferModal: $('drawOfferModal'),
+      drawOfferTitle: $('drawOfferTitle'),
+      drawOfferSub: $('drawOfferSub'),
       gameOverModal: $('gameOverModal'),
       gameOverTitle: $('gameOverTitle'),
       commandPanel: $('commandPanel'),
       btnMode: $('btnMode'),
       btnDifficulty: $('btnDifficulty'),
       btnTheme: $('btnTheme'),
+      btnPieceTheme: $('btnPieceTheme'),
       btnCameraDesktop: $('btnCameraDesktop'),
       btnCameraMobile: $('btnCameraMobile'),
+      btnOfferDraw: $('btnOfferDraw'),
+      btnResign: $('btnResign'),
       btnSoundDesktop: $('btnSoundDesktop'),
       btnSoundMobile: $('btnSoundMobile'),
       btnToggleDrawer: $('btnToggleDrawer'),
@@ -170,18 +192,24 @@ class HiddenQueen3DApp {
     $('btnAutoHqDesktop').onclick = () => this.autoPickHQ();
     $('btnAutoHqMobile').onclick = () => this.autoPickHQ();
     $('btnFlipDesktop').onclick = () => this.toggleFlip();
+    $('btnFlipMobile').onclick = () => this.toggleFlip();
 
     this.els.btnMode.onclick = () => this.toggleMode();
     this.els.btnDifficulty.onclick = () => this.cycleDifficulty();
     this.els.btnTheme.onclick = () => this.cycleTheme();
+    this.els.btnPieceTheme.onclick = () => this.cyclePieceTheme();
     this.els.btnCameraDesktop.onclick = () => this.toggleCamera();
     this.els.btnCameraMobile.onclick = () => this.toggleCamera();
+    this.els.btnOfferDraw.onclick = () => this.offerDraw();
+    this.els.btnResign.onclick = () => this.resignGame();
+    $('btnAcceptDraw').onclick = () => this.respondDraw('accept');
+    $('btnDeclineDraw').onclick = () => this.respondDraw('decline');
     this.els.btnSoundDesktop.onclick = () => this.toggleSound();
     this.els.btnSoundMobile.onclick = () => this.toggleSound();
 
     this.els.btnToggleDrawer.onclick = () => {
       const collapsed = this.els.commandPanel.classList.toggle('collapsed-mobile');
-      this.els.btnToggleDrawer.innerHTML = collapsed ? 'Panel &#9662;' : 'Panel &#9652;';
+      this.els.btnToggleDrawer.innerHTML = collapsed ? 'More &#9662;' : 'Less &#9652;';
     };
 
     document.querySelectorAll('.promo-choice').forEach((btn) => {
@@ -229,6 +257,7 @@ class HiddenQueen3DApp {
     this.selectedSq = null;
     this.pendingPromoMoves = [];
     this.els.promotionModal.classList.add('hidden');
+    this.els.drawOfferModal.classList.add('hidden');
     this.els.gameOverModal.classList.add('hidden');
 
     const data = await this.api('/api/game/new', {
@@ -311,6 +340,7 @@ class HiddenQueen3DApp {
       this.audio.playMove();
       this.game = data;
       this.arena.syncHighlights(data, null);
+      this.renderMiniBoards();
       this.renderHUD();
       this.renderMoveLog();
 
@@ -368,6 +398,7 @@ class HiddenQueen3DApp {
   toggleFlip() {
     this.flipped = !this.flipped;
     this.arena.setFlipped(this.flipped);
+    this.renderMiniBoards();
     this.renderHUD();
     this.renderClocks();
   }
@@ -378,6 +409,49 @@ class HiddenQueen3DApp {
     document.body.className = theme.className;
     this.els.btnTheme.textContent = theme.label;
     this.arena.setTheme(theme.id);
+  }
+
+  cyclePieceTheme() {
+    this.pieceThemeIdx = (this.pieceThemeIdx + 1) % PIECE_THEMES.length;
+    const pt = PIECE_THEMES[this.pieceThemeIdx];
+    this.els.btnPieceTheme.textContent = pt.label;
+    this.arena.setPieceTheme(pt.id, this.game ? this.game.grid : null);
+    this.renderMiniBoards();
+  }
+
+  async resignGame() {
+    if (!this.game || this.isBusy || this.game.state === 'GAME_OVER') return;
+    this.els.drawOfferModal.classList.add('hidden');
+    const data = await this.api('/api/game/resign', { session_id: this.sessionId });
+    this.applyState(data);
+  }
+
+  async offerDraw() {
+    if (!this.game || this.isBusy || this.game.state !== 'PLAYING') return;
+    const data = await this.api('/api/game/offer-draw', { session_id: this.sessionId });
+    if (data.draw_pending) {
+      const proposer = data.draw_offered_by === 'white' ? 'White' : 'Black';
+      const responder = data.draw_offered_by === 'white' ? 'Black' : 'White';
+      this.els.drawOfferTitle.textContent = `${proposer} Offers a Draw`;
+      this.els.drawOfferSub.textContent = `${responder}, do you accept the draw?`;
+      this.els.drawOfferModal.classList.remove('hidden');
+      if (data.banner) {
+        this.els.statusBanner.textContent = data.banner.text;
+        this.els.statusBanner.className = `status-banner tone-${data.banner.tone || 'gold'}`;
+      }
+      return;
+    }
+    this.applyState(data);
+  }
+
+  async respondDraw(decision) {
+    this.els.drawOfferModal.classList.add('hidden');
+    if (!this.game || this.isBusy) return;
+    const data = await this.api('/api/game/offer-draw', {
+      session_id: this.sessionId,
+      decision,
+    });
+    this.applyState(data);
   }
 
   toggleCamera() {
@@ -398,6 +472,7 @@ class HiddenQueen3DApp {
     this.game = data;
     this.arena.syncBoardPieces(data.grid);
     this.arena.syncHighlights(data, this.selectedSq);
+    this.renderMiniBoards();
     this.renderHUD();
     this.renderClocks();
     this.renderMoveLog();
@@ -474,6 +549,77 @@ class HiddenQueen3DApp {
       this.selectedSq = null;
     }
     this.arena.syncHighlights(this.game, this.selectedSq);
+    this.renderMiniBoards();
+  }
+
+  renderMiniBoards() {
+    if (!this.game) return;
+    const targets = [this.els.miniBoardDesktop, this.els.miniBoardMobile].filter(Boolean);
+    if (targets.length === 0) return;
+
+    const g = this.game;
+    const hqRank = g.state === 'SELECT_WHITE_HQ' ? 6 : g.state === 'SELECT_BLACK_HQ' ? 1 : -1;
+    const lastSet = new Set((g.last_move_squares || []).map((sq) => `${sq[0]},${sq[1]}`));
+
+    const targetMap = new Map();
+    if (this.selectedSq && g.state === 'PLAYING') {
+      const [sr, sc] = this.selectedSq;
+      for (const m of g.legal_moves) {
+        if (m.from_sq[0] === sr && m.from_sq[1] === sc) {
+          const key = `${m.to_sq[0]},${m.to_sq[1]}`;
+          if (!targetMap.has(key)) targetMap.set(key, m);
+        }
+      }
+    }
+
+    for (const boardEl of targets) {
+      boardEl.innerHTML = '';
+      for (let dispR = 0; dispR < 8; dispR++) {
+        for (let dispC = 0; dispC < 8; dispC++) {
+          const r = this.flipped ? 7 - dispR : dispR;
+          const c = this.flipped ? 7 - dispC : dispC;
+          const key = `${r},${c}`;
+
+          const sq = document.createElement('div');
+          sq.className = `mini-sq ${(r + c) % 2 === 0 ? 'light' : 'dark'}`;
+          if (r === hqRank) sq.classList.add('hq-candidate');
+          if (lastSet.has(key)) sq.classList.add('last-move');
+          if (this.selectedSq && this.selectedSq[0] === r && this.selectedSq[1] === c) {
+            sq.classList.add('selected');
+          }
+          if (g.king_in_check_sq && g.king_in_check_sq[0] === r && g.king_in_check_sq[1] === c) {
+            sq.classList.add('in-check');
+          }
+
+          const p = g.grid[r][c];
+          if (p) {
+            const img = document.createElement('img');
+            img.className = 'mini-piece';
+            img.src = `/assets/images/${p.color}-${p.display_type}-alt.png`;
+            img.alt = `${p.color} ${p.display_type}`;
+            img.draggable = false;
+            sq.appendChild(img);
+
+            if (p.show_hq_badge) {
+              const dot = document.createElement('span');
+              dot.className = 'mini-hq-dot';
+              sq.appendChild(dot);
+            }
+          }
+
+          const tm = targetMap.get(key);
+          if (tm) {
+            const ind = document.createElement('span');
+            if (tm.is_capture) ind.className = 'mini-cap';
+            else ind.className = `mini-dot ${tm.reveals_hidden_queen ? 'reveal' : ''}`;
+            sq.appendChild(ind);
+          }
+
+          sq.onclick = () => this.handleSquareTap(r, c);
+          boardEl.appendChild(sq);
+        }
+      }
+    }
   }
 
   openPromotionModal(matches) {
@@ -508,10 +654,27 @@ class HiddenQueen3DApp {
     this.els.topHud.classList.toggle('active-turn', g.state === 'PLAYING' && g.turn === topColor);
     this.els.bottomHud.classList.toggle('active-turn', g.state === 'PLAYING' && g.turn === bottomColor);
 
+    // Sync mobile compact HUDs
+    if (this.els.topPlayerNameMobile) {
+      const mTop = topColor === 'black' ? (g.game_mode === 'ai' ? 'Black AI' : 'Black P2') : 'White';
+      const mBot = bottomColor === 'white' ? (g.game_mode === 'ai' ? 'White' : 'White P1') : (g.game_mode === 'ai' ? 'Black AI' : 'Black P2');
+      this.els.topPlayerNameMobile.textContent = mTop;
+      this.els.bottomPlayerNameMobile.textContent = mBot;
+      this.els.topHudMobile.querySelector('.army-dot').className = `army-dot army-${topColor}`;
+      this.els.bottomHudMobile.querySelector('.army-dot').className = `army-dot army-${bottomColor}`;
+      this.els.topHudMobile.classList.toggle('active-turn', g.state === 'PLAYING' && g.turn === topColor);
+      this.els.bottomHudMobile.classList.toggle('active-turn', g.state === 'PLAYING' && g.turn === bottomColor);
+    }
+
     this.els.engineBadgeDesktop.textContent = `${g.engine} • ${g.difficulty_label}`;
     this.els.engineBadgeMobile.textContent = `${g.engine} • ${g.difficulty}`;
     this.els.btnMode.textContent = g.game_mode === 'ai' ? 'Mode: vs AI' : 'Mode: 2-Player';
     this.els.btnDifficulty.textContent = `AI: ${g.difficulty.charAt(0).toUpperCase() + g.difficulty.slice(1)}`;
+    const activePlay = g.state === 'PLAYING';
+    this.els.btnOfferDraw.disabled = !activePlay;
+    this.els.btnOfferDraw.style.opacity = activePlay ? '1' : '0.5';
+    this.els.btnResign.disabled = g.state === 'GAME_OVER';
+    this.els.btnResign.style.opacity = g.state === 'GAME_OVER' ? '0.5' : '1';
   }
 
   renderClocks() {
@@ -519,8 +682,14 @@ class HiddenQueen3DApp {
     const topIsBlack = !this.flipped;
     const topTime = topIsBlack ? this.blackClock : this.whiteClock;
     const bottomTime = topIsBlack ? this.whiteClock : this.blackClock;
-    this.els.topClock.textContent = this.formatTime(topTime);
-    this.els.bottomClock.textContent = this.formatTime(bottomTime);
+    const topStr = this.formatTime(topTime);
+    const bottomStr = this.formatTime(bottomTime);
+    this.els.topClock.textContent = topStr;
+    this.els.bottomClock.textContent = bottomStr;
+    if (this.els.topClockMobile) {
+      this.els.topClockMobile.textContent = topStr;
+      this.els.bottomClockMobile.textContent = bottomStr;
+    }
   }
 
   renderMoveLog() {

@@ -18,42 +18,65 @@
 </head>
 <body class="theme-battleground">
   <div class="app-shell">
-    <header class="mobile-topbar">
-      <div class="brand-compact">
-        <span class="crown-icon" aria-hidden="true">&#9813;</span>
-        <div>
-          <h1>HIDDEN QUEEN 3D</h1>
-          <span id="engineBadgeMobile" class="engine-sub">Stockfish 19 • Medium</span>
-        </div>
+    <!-- Mobile & Tablet Top Reference Deck (2D Mini-Board + Clocks + Header) -->
+    <header class="mobile-top-deck">
+      <div class="mini-board-shell mobile-mini-shell">
+        <div id="miniBoardMobile" class="mini-board" aria-label="2D Reference Chessboard"></div>
       </div>
-      <div class="topbar-actions">
-        <button id="btnSoundMobile" class="icon-btn" title="Toggle Sound" aria-label="Toggle Sound">&#128266;</button>
-        <button id="btnNewMobile" class="pill-btn primary-btn">New</button>
+      <div class="mobile-top-meta">
+        <div class="mobile-brand-row">
+          <div class="brand-compact">
+            <span class="crown-icon" aria-hidden="true">&#9813;</span>
+            <div>
+              <h1>HIDDEN QUEEN 3D</h1>
+              <span id="engineBadgeMobile" class="engine-sub">Stockfish 19 • Medium</span>
+            </div>
+          </div>
+          <div class="topbar-actions">
+            <button id="btnSoundMobile" class="icon-btn" title="Toggle Sound" aria-label="Toggle Sound">&#128266;</button>
+            <button id="btnNewMobile" class="pill-btn primary-btn">New</button>
+          </div>
+        </div>
+
+        <div class="mobile-clocks-row">
+          <div id="topHudMobile" class="mini-hud">
+            <span class="army-dot army-black"></span>
+            <span id="topPlayerNameMobile" class="mini-hud-name">Black AI</span>
+            <span id="topClockMobile" class="mini-hud-clock">10:00</span>
+          </div>
+          <div id="bottomHudMobile" class="mini-hud active-turn">
+            <span class="army-dot army-white"></span>
+            <span id="bottomPlayerNameMobile" class="mini-hud-name">White</span>
+            <span id="bottomClockMobile" class="mini-hud-clock">10:00</span>
+          </div>
+        </div>
       </div>
     </header>
 
     <main class="arena-layout">
       <section class="battlefield-column">
-        <div id="topHud" class="player-hud">
-          <div class="player-identity">
-            <span class="army-dot army-black"></span>
-            <span id="topPlayerName" class="player-name">Black (AI: Medium)</span>
-            <span id="topThinking" class="thinking-badge hidden">Thinking...</span>
+        <div class="desktop-top-bar">
+          <div id="topHud" class="player-hud">
+            <div class="player-identity">
+              <span class="army-dot army-black"></span>
+              <span id="topPlayerName" class="player-name">Black (AI: Medium)</span>
+              <span id="topThinking" class="thinking-badge hidden">Thinking...</span>
+            </div>
+            <div id="topClock" class="player-clock">10:00</div>
           </div>
-          <div id="topClock" class="player-clock">10:00</div>
+
+          <div id="statusBanner" class="status-banner tone-gold" role="status" aria-live="polite">
+            Tap any White pawn to deploy your Hidden Queen!
+          </div>
         </div>
 
-        <div id="statusBanner" class="status-banner tone-gold" role="status" aria-live="polite">
-          Tap any White pawn to deploy your Hidden Queen!
-        </div>
-
-        <!-- 3D WebGL Battlefield -->
+        <!-- Full-Area 3D WebGL Battlefield -->
         <div id="boardStage" class="board-stage">
           <div id="boardFrame" class="board-frame">
             <div id="arena3d" class="arena-3d" aria-label="3D Hidden Queen Chess Arena"></div>
+            <div id="duelVignette" class="duel-vignette"></div>
             <div id="calloutLayer" class="callout-layer"></div>
             <div id="pieceTooltip" class="piece-tooltip hidden"></div>
-            <div class="camera-hint">Drag to orbit • Scroll/pinch to zoom</div>
 
             <!-- Promotion Modal -->
             <div id="promotionModal" class="board-modal hidden" role="dialog" aria-modal="true" aria-label="Promote Pawn">
@@ -76,6 +99,18 @@
               </div>
             </div>
 
+            <!-- Draw Offer Modal (2-Player) -->
+            <div id="drawOfferModal" class="board-modal hidden" role="dialog" aria-modal="true" aria-label="Draw Offer">
+              <div class="modal-card">
+                <h3 id="drawOfferTitle">Draw Offered</h3>
+                <p id="drawOfferSub">Opponent offers a draw. Do you accept?</p>
+                <div class="draw-actions">
+                  <button id="btnAcceptDraw" class="pill-btn primary-btn">Accept Draw</button>
+                  <button id="btnDeclineDraw" class="pill-btn">Decline</button>
+                </div>
+              </div>
+            </div>
+
             <!-- Game Over Modal -->
             <div id="gameOverModal" class="board-modal hidden" role="dialog" aria-modal="true" aria-label="Game Over">
               <div class="modal-card gameover-card">
@@ -88,7 +123,7 @@
           </div>
         </div>
 
-        <div id="bottomHud" class="player-hud active-turn">
+        <div id="bottomHud" class="player-hud active-turn desktop-only">
           <div class="player-identity">
             <span class="army-dot army-white"></span>
             <span id="bottomPlayerName" class="player-name">White (You)</span>
@@ -99,8 +134,9 @@
         <div class="mobile-quickbar">
           <button id="btnUndoMobile" class="control-btn">Undo</button>
           <button id="btnAutoHqMobile" class="control-btn accent-gold-btn">Auto HQ</button>
+          <button id="btnFlipMobile" class="control-btn">Flip</button>
           <button id="btnCameraMobile" class="control-btn">Cam: 3D</button>
-          <button id="btnToggleDrawer" class="control-btn">Panel &#9662;</button>
+          <button id="btnToggleDrawer" class="control-btn">More &#9662;</button>
         </div>
       </section>
 
@@ -113,8 +149,19 @@
           <p id="engineBadgeDesktop" class="engine-sub">Stockfish 19 • Medium (Club Player)</p>
         </div>
 
+        <!-- 2D Tactical Reference Board at Top of Right Panel (Desktop) -->
+        <div class="panel-card mini-board-card desktop-only">
+          <div class="card-header compact-header">
+            <span>2D Tactical Map</span>
+            <span class="count-badge">Tap to move</span>
+          </div>
+          <div class="mini-board-shell desktop-mini-shell">
+            <div id="miniBoardDesktop" class="mini-board" aria-label="2D Reference Chessboard"></div>
+          </div>
+        </div>
+
         <div class="panel-card move-log-card">
-          <div class="card-header">
+          <div class="card-header compact-header">
             <span>Battle Log</span>
             <span id="moveCountBadge" class="count-badge">0 moves</span>
           </div>
@@ -132,14 +179,17 @@
             <button id="btnFlipDesktop" class="control-btn">Flip Board</button>
             <button id="btnAutoHqDesktop" class="control-btn accent-gold-btn">Auto-Pick HQ</button>
             <button id="btnTheme" class="control-btn">Arena: Stone</button>
+            <button id="btnPieceTheme" class="control-btn">Pieces: Royal</button>
             <button id="btnCameraDesktop" class="control-btn">Cam: 3D Battle</button>
+            <button id="btnOfferDraw" class="control-btn">Offer Draw</button>
+            <button id="btnResign" class="control-btn danger-btn controls-span-2">Resign Battle</button>
           </div>
         </div>
 
         <div class="panel-card legend-card">
-          <div class="legend-item"><span class="legend-dot dot-move"></span> March Move</div>
-          <div class="legend-item"><span class="legend-dot dot-capture"></span> Sword Clash</div>
-          <div class="legend-item"><span class="legend-dot dot-reveal"></span> Hidden Queen Reveal</div>
+          <div class="legend-item"><span class="legend-dot dot-move"></span> March</div>
+          <div class="legend-item"><span class="legend-dot dot-capture"></span> Fight</div>
+          <div class="legend-item"><span class="legend-dot dot-reveal"></span> Hidden Queen</div>
         </div>
       </aside>
     </main>

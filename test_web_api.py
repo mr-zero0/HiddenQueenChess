@@ -73,3 +73,52 @@ def test_web_full_game_flow_and_hq_reveal():
     ev5 = m5.json()["last_move_event"]
     assert ev5["reveals_hidden_queen"] is True
     assert ev5["attacker_end_type"] == "queen"
+    assert ev5["is_check"] is False
+    assert ev5["check_king_sq"] is None
+    assert ev5["is_checkmate"] is False
+
+
+def test_web_check_event_metadata():
+    res = client.post("/api/game/new", json={"mode": "pvp", "difficulty": "medium"})
+    sid = res.json()["session_id"]
+    client.post("/api/game/select-hq", json={"session_id": sid, "square": [6, 0]})
+    client.post("/api/game/select-hq", json={"session_id": sid, "square": [1, 0]})
+
+    assert client.post("/api/game/move", json={"session_id": sid, "from_sq": [6, 4], "to_sq": [4, 4]}).status_code == 200
+    assert client.post("/api/game/move", json={"session_id": sid, "from_sq": [1, 5], "to_sq": [3, 5]}).status_code == 200
+    chk = client.post("/api/game/move", json={"session_id": sid, "from_sq": [7, 3], "to_sq": [3, 7]})
+    assert chk.status_code == 200
+    ev = chk.json()["last_move_event"]
+    assert ev["is_check"] is True
+    assert ev["check_king_sq"] == [0, 4]
+    assert ev["is_checkmate"] is False
+
+
+def test_web_resign_and_offer_draw():
+    # PvP Offer Draw & Accept
+    res = client.post("/api/game/new", json={"mode": "pvp", "difficulty": "medium"})
+    sid = res.json()["session_id"]
+    client.post("/api/game/select-hq", json={"session_id": sid, "auto": True})
+    client.post("/api/game/select-hq", json={"session_id": sid, "auto": True})
+
+    offer = client.post("/api/game/offer-draw", json={"session_id": sid})
+    assert offer.status_code == 200
+    assert offer.json()["draw_pending"] is True
+
+    decline = client.post("/api/game/offer-draw", json={"session_id": sid, "decision": "decline"})
+    assert decline.status_code == 200
+    assert decline.json()["state"] == "PLAYING"
+
+    accept = client.post("/api/game/offer-draw", json={"session_id": sid, "decision": "accept"})
+    assert accept.status_code == 200
+    assert accept.json()["state"] == "GAME_OVER"
+    assert "Draw" in accept.json()["game_over_reason"]
+
+    # AI Resign
+    res2 = client.post("/api/game/new", json={"mode": "ai", "difficulty": "easy"})
+    sid2 = res2.json()["session_id"]
+    client.post("/api/game/select-hq", json={"session_id": sid2, "auto": True})
+    resign = client.post("/api/game/resign", json={"session_id": sid2})
+    assert resign.status_code == 200
+    assert resign.json()["state"] == "GAME_OVER"
+    assert "Resigned" in resign.json()["game_over_reason"]

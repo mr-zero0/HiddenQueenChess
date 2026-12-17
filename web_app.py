@@ -186,7 +186,14 @@ def build_move_event(move: Move, board_after: Board) -> dict:
 def apply_move_to_session(sess: GameSession, move: Move) -> dict:
     event = build_move_event(move, sess.board)
     sess.board.make_move(move)
-    event["is_check"] = sess.board.is_in_check(sess.board.turn)
+    is_check = sess.board.is_in_check(sess.board.turn)
+    event["is_check"] = is_check
+    event["check_king_sq"] = None
+    if is_check:
+        ksq = sess.board.find_king(sess.board.turn)
+        if ksq:
+            event["check_king_sq"] = list(ksq)
+    event["is_checkmate"] = False
 
     banner = None
     if move.reveals_hidden_queen:
@@ -199,6 +206,7 @@ def apply_move_to_session(sess: GameSession, move: Move) -> dict:
     if is_over:
         sess.state = "GAME_OVER"
         sess.game_over_reason = reason
+        event["is_checkmate"] = "checkmate" in (reason or "").lower()
         banner = {"text": reason or "Game Over", "tone": "gold"}
 
     return sess.serialize(last_move_event=event, banner=banner)
@@ -231,6 +239,16 @@ class SettingsRequest(BaseModel):
     session_id: str
     mode: Optional[str] = None
     difficulty: Optional[str] = None
+
+
+class ResignRequest(BaseModel):
+    session_id: str
+    color: Optional[str] = None
+
+
+class OfferDrawRequest(BaseModel):
+    session_id: str
+    decision: Optional[str] = None  # None | 'accept' | 'decline'
 
 
 @app.get("/")
@@ -390,3 +408,56 @@ def update_settings(req: SettingsRequest):
         banner = {"text": f"Mode: {label} • Pick White Hidden Queen", "tone": "gold"}
 
     return sess.serialize(banner=banner)
+
+
+@app.post("/api/game/resign")
+def resign_game(req: ResignRequest):
+    sess = SESSIONS.get(req.session_id)
+    if not sess:
+        raise HTTPException(status_code=404, detail="Session not found")
+    if sess.state == "GAME_OVER":
+        return sess.serialize()
+
+    resigning = req.color if req.color in ("white", "black") else (
+        "white" if sess.game_mode == "ai" else sess.board.turn
+    )
+    winner = "Black" if resigning == "white" else "White"
+    reason = f"{winner} Wins ({resigning.capitalize()} Resigned)"
+    sess.state = "GAME_OVER"
+    sess.game_over_reason = reason
+    return sess.serialize(banner={"text": reason, "tone": "red"})
+
+
+@app.post("/api/game/offer-draw")
+def offer_draw(req: OfferDrawRequest):
+    sess = SESSIONS.get(req.session_id)
+    if not sess:
+        raise HTTPException(status_code=404, detail="Session not found")
+    if sess.state != "PLAYING":
+        raise HTTPException(status_code=400, detail="Can only offer draw during active play")
+
+    if sess.game_mode == "ai":
+        score = sess.ai._evaluate_board(sess.board)
+        moves_played = len(sess.board.move_history)
+        if score >= 150 or (moves_played >= 12 and score >= -50):
+            sess.state = "GAME_OVER"
+            sess.game_over_reason = "Draw by Agreement (AI Accepted)"
+            return sess.serialize(
+                banner={"text": "Draw Agreed — Black AI accepted your draw offer.", "tone": "gold"}
+            )
+        return sess.serialize(
+            banner={"text": "Black AI declined your draw offer — fight on!", "tone": "blue"}
+        )
+
+    # 2-Player Local Mode
+    if req.decision == "accept":
+        sess.state = "GAME_OVER"
+        sess.game_over_reason = "Draw by Agreement"
+        return sess.serialize(banner={"text": "Draw by Agreement!", "tone": "gold"})
+    if req.decision == "decline":
+        return sess.serialize(banner={"text": "Draw offer declined — play continues.", "tone": "blue"})
+
+    data = sess.serialize(banner={"text": f"{sess.board.turn.capitalize()} offered a draw!", "tone": "gold"})
+    data["draw_pending"] = True
+    data["draw_offered_by"] = sess.board.turn
+    return data

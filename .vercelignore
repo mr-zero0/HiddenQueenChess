@@ -1,0 +1,14 @@
+stockfish/
+chess_gui/
+main.py
+test_chess.py
+test_web_api.py
+requirements-dev.txt
+.pytest_cache/
+__pycache__/
+*.pyc
+*.pyo
+.git/
+.vercel/
+README.md
+screenshot*

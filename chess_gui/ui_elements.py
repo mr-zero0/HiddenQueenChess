@@ -105,6 +105,10 @@ class NotificationBanner:
         pygame.draw.rect(banner_surf, (*self.color, alpha), banner_rect, width=2, border_radius=8)
 
         text_surf = self.font.render(self.message, True, self.color)
+        max_w = width - 16
+        if text_surf.get_width() > max_w and max_w > 40:
+            scale_h = max(12, int(text_surf.get_height() * (max_w / text_surf.get_width())))
+            text_surf = pygame.transform.smoothscale(text_surf, (max_w, scale_h))
         text_rect = text_surf.get_rect(center=banner_rect.center)
         banner_surf.blit(text_surf, text_rect)
 

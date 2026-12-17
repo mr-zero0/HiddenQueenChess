@@ -3,12 +3,23 @@ Asset loading, scaling, theming, and sound synthesis for Hidden Queen Chess GUI.
 """
 import os
 import math
+import random
 import wave
 import io
 import pygame
 
 # Color palettes
 THEMES = {
+    'battleground': {
+        'name': 'Stone Battleground',
+        'light': (168, 156, 134),    # Weathered limestone
+        'dark': (68, 74, 82),        # Dark basalt slate
+        'highlight': (247, 220, 90, 120),
+        'last_move': (214, 175, 72, 105),
+        'check': (220, 50, 40, 175),
+        'board_bg': (28, 26, 24),
+        'textured': True,
+    },
     'ocean_slate': {
         'name': 'Ocean Slate',
         'light': (120, 155, 185),    # #789bb9
@@ -49,22 +60,26 @@ ACCENT_GOLD = (241, 196, 15)
 ACCENT_RED = (231, 76, 60)
 
 
-def generate_sound(freq_list, duration=0.1, sample_rate=22050, wave_type='sine'):
+def generate_sound(freq_list, duration=0.1, sample_rate=22050, wave_type='sine', noise_amp=0.0):
     """Generate synthesized wav sound without external audio files."""
     try:
         num_samples = int(duration * sample_rate)
         raw_data = bytearray()
+        rng = random.Random(42)
         for i in range(num_samples):
             t = i / sample_rate
-            # Multi-frequency mixing
-            val = 0
+            val = 0.0
             for freq, amp in freq_list:
-                envelope = math.exp(-3.0 * t / duration)  # decay envelope
+                envelope = math.exp(-4.0 * t / duration)  # decay envelope
                 if wave_type == 'sine':
                     val += amp * envelope * math.sin(2.0 * math.pi * freq * t)
                 elif wave_type == 'square':
                     s = 1.0 if math.sin(2.0 * math.pi * freq * t) > 0 else -1.0
                     val += amp * envelope * s
+
+            if noise_amp > 0.0:
+                noise_env = math.exp(-7.0 * t / duration)
+                val += noise_amp * noise_env * rng.uniform(-1.0, 1.0)
 
             val = max(-1.0, min(1.0, val))
             sample = int(val * 32767)
@@ -88,11 +103,19 @@ class SoundManager:
         try:
             if not pygame.mixer.get_init():
                 pygame.mixer.init(frequency=22050, size=-16, channels=1, buffer=512)
-            self.move_sound = generate_sound([(480, 0.4), (240, 0.2)], duration=0.08)
-            self.capture_sound = generate_sound([(200, 0.7), (120, 0.5)], duration=0.12)
-            self.check_sound = generate_sound([(880, 0.5), (660, 0.3)], duration=0.18)
-            self.reveal_sound = generate_sound([(523, 0.4), (659, 0.4), (784, 0.5), (1046, 0.6)], duration=0.35)
-            self.game_over_sound = generate_sound([(440, 0.5), (330, 0.5), (220, 0.6)], duration=0.4)
+            # Heavy armor footstep / boot thud
+            self.move_sound = generate_sound([(145, 0.45), (90, 0.35)], duration=0.10, noise_amp=0.15)
+            # Metallic sword clash + impact burst
+            self.capture_sound = generate_sound(
+                [(1320, 0.35), (1890, 0.30), (2640, 0.22), (160, 0.45)],
+                duration=0.22,
+                noise_amp=0.45,
+            )
+            # War horn / steel ring on check
+            self.check_sound = generate_sound([(880, 0.4), (660, 0.35), (220, 0.45)], duration=0.24, noise_amp=0.08)
+            # Hidden Queen ambush reveal fanfare
+            self.reveal_sound = generate_sound([(523, 0.35), (659, 0.35), (784, 0.45), (1046, 0.55)], duration=0.40, noise_amp=0.10)
+            self.game_over_sound = generate_sound([(440, 0.45), (330, 0.45), (220, 0.55)], duration=0.45)
             self.enabled = True
         except Exception:
             self.enabled = False
@@ -121,23 +144,92 @@ class SoundManager:
 class AssetManager:
     def __init__(self, images_dir: str = 'assets/images'):
         self.images_dir = images_dir
-        self.piece_style = 'alt'  # 'alt' (chesscom) or 'standard' (lichess)
-        self.theme_name = 'ocean_slate'
+        self.piece_style = 'warriors'  # 'warriors', 'alt' (chesscom), or 'standard' (lichess)
+        self.theme_name = 'battleground'
         self.cached_piece_images = {}
+        self.cached_board_surface = None
+        self.cached_shadow_surface = None
         self.square_size = 80
         self.sounds = SoundManager()
 
     def get_theme(self):
-        return THEMES.get(self.theme_name, THEMES['ocean_slate'])
+        return THEMES.get(self.theme_name, THEMES['battleground'])
 
     def set_theme(self, name: str):
         if name in THEMES:
             self.theme_name = name
+            self.cached_board_surface = None
 
     def set_piece_style(self, style: str):
-        if style in ['alt', 'standard']:
+        if style in ['warriors', 'alt', 'standard']:
             self.piece_style = style
             self.cached_piece_images.clear()
+
+    def get_shadow_surface(self, square_size: int) -> pygame.Surface:
+        """Create a soft grounded shadow ellipse for warriors standing on tiles."""
+        if self.cached_shadow_surface and self.cached_shadow_surface.get_width() == square_size:
+            return self.cached_shadow_surface
+        surf = pygame.Surface((square_size, square_size), pygame.SRCALPHA)
+        w = int(square_size * 0.66)
+        h = int(square_size * 0.22)
+        x = (square_size - w) // 2
+        y = square_size - h - max(2, int(square_size * 0.04))
+        pygame.draw.ellipse(surf, (10, 10, 14, 115), (x, y, w, h))
+        pygame.draw.ellipse(surf, (10, 10, 14, 70), (x - 3, y - 2, w + 6, h + 4))
+        self.cached_shadow_surface = surf
+        return surf
+
+    def get_battleground_surface(self, square_size: int) -> pygame.Surface:
+        """Render and cache a realistic weathered medieval stone battlefield 8x8 board."""
+        board_px = square_size * 8
+        if self.cached_board_surface and self.cached_board_surface.get_width() == board_px:
+            return self.cached_board_surface
+
+        theme = THEMES['battleground']
+        board_surf = pygame.Surface((board_px, board_px))
+        rng = random.Random(1337)
+
+        for r in range(8):
+            for c in range(8):
+                is_light = (r + c) % 2 == 0
+                base = theme['light'] if is_light else theme['dark']
+                tile_x = c * square_size
+                tile_y = r * square_size
+                tile_rect = pygame.Rect(tile_x, tile_y, square_size, square_size)
+
+                # Slight per-stone tint variation
+                jitter = rng.randint(-7, 7)
+                tile_col = tuple(max(0, min(255, ch + jitter)) for ch in base)
+                pygame.draw.rect(board_surf, tile_col, tile_rect)
+
+                # Stone grain speckles
+                for _ in range(36):
+                    sx = tile_x + rng.randint(2, square_size - 3)
+                    sy = tile_y + rng.randint(2, square_size - 3)
+                    delta = rng.randint(-18, 16)
+                    speck = tuple(max(0, min(255, ch + delta)) for ch in tile_col)
+                    sw = rng.randint(1, 3)
+                    board_surf.fill(speck, (sx, sy, sw, rng.randint(1, 2)))
+
+                # Occasional subtle stone battle crack
+                if rng.random() < 0.35:
+                    cx1 = tile_x + rng.randint(10, square_size - 10)
+                    cy1 = tile_y + rng.randint(10, square_size - 10)
+                    cx2 = cx1 + rng.randint(-16, 16)
+                    cy2 = cy1 + rng.randint(-16, 16)
+                    crack_col = tuple(max(0, ch - 28) for ch in tile_col)
+                    pygame.draw.line(board_surf, crack_col, (cx1, cy1), (cx2, cy2), 1)
+
+                # Chiseled bevel highlight (top/left) and shadow (bottom/right)
+                hi_col = tuple(min(255, ch + 22) for ch in tile_col)
+                lo_col = tuple(max(0, ch - 26) for ch in tile_col)
+                pygame.draw.line(board_surf, hi_col, (tile_x, tile_y), (tile_x + square_size - 1, tile_y), 1)
+                pygame.draw.line(board_surf, hi_col, (tile_x, tile_y), (tile_x, tile_y + square_size - 1), 1)
+                pygame.draw.line(board_surf, lo_col, (tile_x, tile_y + square_size - 1), (tile_x + square_size - 1, tile_y + square_size - 1), 2)
+                pygame.draw.line(board_surf, lo_col, (tile_x + square_size - 1, tile_y), (tile_x + square_size - 1, tile_y + square_size - 1), 2)
+
+        self.cached_board_surface = board_surf
+        return board_surf
 
     def load_piece_image(self, color: str, piece_type: str, square_size: int) -> pygame.Surface:
         """Load and cache a piece sprite."""
@@ -145,19 +237,24 @@ class AssetManager:
         if cache_key in self.cached_piece_images:
             return self.cached_piece_images[cache_key]
 
-        suffix = "-alt.png" if self.piece_style == 'alt' else ".png"
+        if self.piece_style == 'warriors':
+            suffix = "-warrior.png"
+        elif self.piece_style == 'alt':
+            suffix = "-alt.png"
+        else:
+            suffix = ".png"
         filename = f"{color}-{piece_type}{suffix}"
         filepath = os.path.join(self.images_dir, filename)
 
         if not os.path.exists(filepath):
-            # Fallback to standard if alt doesn't exist
+            # Fallback to standard if alt/warrior doesn't exist
             filepath = os.path.join(self.images_dir, f"{color}-{piece_type}.png")
 
         if os.path.exists(filepath):
             try:
                 img = pygame.image.load(filepath).convert_alpha()
-                # Scale smoothly with a small padding so pieces don't touch the borders
-                pad = max(4, int(square_size * 0.08))
+                # Warriors stand tall on the tile; classic icons keep slightly wider margin
+                pad = max(2, int(square_size * 0.02)) if self.piece_style == 'warriors' else max(4, int(square_size * 0.08))
                 target_size = square_size - (pad * 2)
                 img = pygame.transform.smoothscale(img, (target_size, target_size))
                 self.cached_piece_images[cache_key] = img

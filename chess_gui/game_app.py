@@ -20,6 +20,7 @@ from .assets import (
     TEXT_WHITE, TEXT_MUTED, ACCENT_BLUE, ACCENT_GREEN, ACCENT_GOLD, ACCENT_RED
 )
 from .ui_elements import Button, ChessClock, NotificationBanner, MoveLog
+from .combat_fx import CombatFXManager
 
 
 class GameApp:
@@ -74,6 +75,11 @@ class GameApp:
         self.ai_thinking = False
         self.ai_think_timer = 0.0
 
+        # Combat Animations & VFX
+        self.combat_fx = CombatFXManager()
+        self._clash_sound_played = False
+        self._shake_offset = (0, 0)
+
         # Buttons
         self._init_buttons()
 
@@ -94,7 +100,7 @@ class GameApp:
         self.btn_auto_hq = Button(pygame.Rect(x2, 540, btn_w, btn_h), "Auto-Pick HQ", self.font_bold, self.auto_pick_hq)
 
         self.btn_theme = Button(pygame.Rect(x1, 580, btn_w, btn_h), "Theme", self.font_bold, self.cycle_theme)
-        self.btn_pieces = Button(pygame.Rect(x2, 580, btn_w, btn_h), "Pieces: Alt", self.font_bold, self.cycle_pieces)
+        self.btn_pieces = Button(pygame.Rect(x2, 580, btn_w, btn_h), "Pieces: Warriors", self.font_bold, self.cycle_pieces)
 
         self.buttons = [
             self.btn_new, self.btn_undo, self.btn_mode, self.btn_diff,
@@ -108,10 +114,11 @@ class GameApp:
         self.legal_moves_for_selected.clear()
         self.pending_promotion_moves.clear()
         self.move_log.update_moves([])
+        self.combat_fx.clear()
         self.ai_thinking = False
         self.state = 'SELECT_WHITE_HQ'
         engine_label = "Stockfish" if self.ai.stockfish else "Minimax"
-        self.notification.show(f"Click any White pawn on the board to make it your Hidden Queen! ({engine_label})", ACCENT_GOLD, duration=5.0)
+        self.notification.show(f"Click any White pawn for Hidden Queen ({engine_label})", ACCENT_GOLD, duration=5.0)
 
     def toggle_flip(self):
         self.flipped = not self.flipped
@@ -139,10 +146,13 @@ class GameApp:
         self.notification.show(f"Theme: {THEMES[themes[idx]]['name']}", ACCENT_BLUE)
 
     def cycle_pieces(self):
-        new_style = 'standard' if self.assets.piece_style == 'alt' else 'alt'
+        styles = ['warriors', 'alt', 'standard']
+        labels = {'warriors': 'Pieces: Warriors', 'alt': 'Pieces: Alt', 'standard': 'Pieces: Lichess'}
+        curr = self.assets.piece_style if self.assets.piece_style in styles else 'warriors'
+        new_style = styles[(styles.index(curr) + 1) % len(styles)]
         self.assets.set_piece_style(new_style)
-        self.btn_pieces.text = "Pieces: Lichess" if new_style == 'standard' else "Pieces: Alt"
-        self.notification.show(f"Piece Style: {self.btn_pieces.text}", ACCENT_BLUE)
+        self.btn_pieces.text = labels[new_style]
+        self.notification.show(f"Style: {self.btn_pieces.text}", ACCENT_BLUE)
 
     def auto_pick_hq(self):
         """Randomly pick a hidden queen pawn for the current selecting player."""
@@ -160,8 +170,9 @@ class GameApp:
             self._advance_hq_selection('black', idx)
 
     def undo_move(self):
-        if self.state not in ['PLAYING', 'GAME_OVER']:
+        if self.state not in ['PLAYING', 'GAME_OVER'] or self.combat_fx.is_animating:
             return
+        self.combat_fx.clear()
         if self.game_mode == 'ai' and self.board.turn == 'white' and len(self.board.move_history) >= 2:
             self.board.undo_move()
             self.board.undo_move()
@@ -175,12 +186,17 @@ class GameApp:
         self.state = 'PLAYING'
         self.notification.show("Move Undone", ACCENT_BLUE, 1.5)
 
-    def sq_to_screen(self, r: int, c: int) -> Tuple[int, int]:
+    def sq_to_screen(self, r: int, c: int, apply_shake: bool = False) -> Tuple[int, int]:
         disp_r = (7 - r) if self.flipped else r
         disp_c = (7 - c) if self.flipped else c
-        x = self.board_offset_x + disp_c * self.square_size
-        y = self.board_offset_y + disp_r * self.square_size
+        ox, oy = self._shake_offset if apply_shake else (0, 0)
+        x = self.board_offset_x + disp_c * self.square_size + ox
+        y = self.board_offset_y + disp_r * self.square_size + oy
         return x, y
+
+    def sq_center(self, r: int, c: int) -> Tuple[float, float]:
+        sx, sy = self.sq_to_screen(r, c, apply_shake=False)
+        return (sx + self.square_size / 2.0, sy + self.square_size / 2.0)
 
     def screen_to_sq(self, x: int, y: int) -> Optional[Tuple[int, int]]:
         if not (self.board_offset_x <= x < self.board_offset_x + self.board_size and
@@ -221,6 +237,8 @@ class GameApp:
                 self.move_log.handle_scroll(-event.y)
 
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if self.combat_fx.is_animating:
+                return
             if self.state in ['SELECT_WHITE_HQ', 'SELECT_BLACK_HQ']:
                 self.handle_board_hq_click(event.pos)
             elif self.state == 'SELECT_PROMOTION':
@@ -315,22 +333,61 @@ class GameApp:
                     self.execute_player_move(chosen_move)
                 return
 
-    def execute_player_move(self, move: Move):
-        revealed_hq = move.reveals_hidden_queen
-        self.board.make_move(move)
+    def execute_player_move(self, move: Move, animate: bool = True):
         self.selected_sq = None
         self.legal_moves_for_selected.clear()
+
+        if not animate:
+            self._finalize_move(move, play_audio=True)
+            return
+
+        from_px = self.sq_center(*move.from_sq)
+        to_px = self.sq_center(*move.to_sq)
+
+        captured_px = None
+        if move.is_en_passant:
+            captured_px = self.sq_center(move.from_sq[0], move.to_sq[1])
+        elif move.captured_piece:
+            captured_px = to_px
+
+        rook_from_px = None
+        rook_to_px = None
+        if move.is_castling:
+            row = move.from_sq[0]
+            if move.to_sq[1] == 6:
+                rook_from_px = self.sq_center(row, 7)
+                rook_to_px = self.sq_center(row, 5)
+            elif move.to_sq[1] == 2:
+                rook_from_px = self.sq_center(row, 0)
+                rook_to_px = self.sq_center(row, 3)
+
+        self._clash_sound_played = False
+        self.combat_fx.start_move_animation(
+            move=move,
+            from_px=from_px,
+            to_px=to_px,
+            captured_px=captured_px,
+            rook_from_px=rook_from_px,
+            rook_to_px=rook_to_px,
+        )
+        # Initial march / leap footstep sound
+        self.assets.sounds.play_move()
+
+    def _finalize_move(self, move: Move, play_audio: bool = False):
+        revealed_hq = move.reveals_hidden_queen
+        self.board.make_move(move)
         self.move_log.update_moves(self.board.move_history)
 
         # Sound & Announcements
         if revealed_hq:
             self.assets.sounds.play_reveal()
             owner = 'White' if move.piece.color == 'white' else 'Black'
-            self.notification.show(f"SURPRISE! {owner}'s Hidden Queen Revealed!", ACCENT_GOLD, 4.0)
-        elif move.captured_piece:
-            self.assets.sounds.play_capture()
-        else:
-            self.assets.sounds.play_move()
+            self.notification.show(f"AMBUSH! {owner}'s Hidden Queen Revealed!", ACCENT_GOLD, 4.0)
+        elif play_audio:
+            if move.captured_piece or move.is_en_passant:
+                self.assets.sounds.play_capture()
+            else:
+                self.assets.sounds.play_move()
 
         if self.board.is_in_check(self.board.turn):
             self.assets.sounds.play_check()
@@ -354,8 +411,18 @@ class GameApp:
         self.notification.update(dt)
         self.pulse_timer += dt * 4.0
 
+        # Advance warrior combat animations & particle VFX
+        completed_move = self.combat_fx.update(dt)
+        if self.combat_fx.active_anim and self.combat_fx.active_anim.impact_triggered and not self._clash_sound_played:
+            self._clash_sound_played = True
+            self.assets.sounds.play_capture()
+
+        if completed_move is not None:
+            self._finalize_move(completed_move, play_audio=False)
+
         if self.state == 'PLAYING':
-            self.chess_clock.update(dt, self.board.turn)
+            if not self.combat_fx.is_animating:
+                self.chess_clock.update(dt, self.board.turn)
             if self.chess_clock.white_time <= 0:
                 self.state = 'GAME_OVER'
                 self.notification.show("Black wins on time!", ACCENT_GOLD, 6.0)
@@ -364,7 +431,7 @@ class GameApp:
                 self.notification.show("White wins on time!", ACCENT_GOLD, 6.0)
 
             # AI processing
-            if self.ai_thinking:
+            if self.ai_thinking and not self.combat_fx.is_animating:
                 self.ai_think_timer -= dt
                 if self.ai_think_timer <= 0:
                     self.ai_thinking = False
@@ -374,10 +441,17 @@ class GameApp:
 
     def draw(self):
         self.screen.fill(DARK_BG)
+        self._shake_offset = self.combat_fx.get_shake_offset()
 
+        # Clip battlefield region so camera shake stays inside the arena side
+        self.screen.set_clip(pygame.Rect(0, 0, 700, self.height))
         self.draw_board()
-        self.draw_pieces()
         self.draw_highlights()
+        self.draw_pieces()
+        self.draw_animated_pieces()
+        self.combat_fx.draw_vfx(self.screen, self.font_bold)
+        self.screen.set_clip(None)
+
         self.draw_side_panel()
         self.draw_notifications()
 
@@ -388,38 +462,44 @@ class GameApp:
 
     def draw_board(self):
         theme = self.assets.get_theme()
+        ox, oy = self._shake_offset
         border_rect = pygame.Rect(
-            self.board_offset_x - 4,
-            self.board_offset_y - 4,
-            self.board_size + 8,
-            self.board_size + 8
+            self.board_offset_x - 6 + ox,
+            self.board_offset_y - 6 + oy,
+            self.board_size + 12,
+            self.board_size + 12
         )
         pygame.draw.rect(self.screen, theme['board_bg'], border_rect, border_radius=6)
-
-        for r in range(8):
-            for c in range(8):
-                disp_r = (7 - r) if self.flipped else r
-                disp_c = (7 - c) if self.flipped else c
-                color = theme['light'] if (r + c) % 2 == 0 else theme['dark']
-                sq_rect = pygame.Rect(
-                    self.board_offset_x + disp_c * self.square_size,
-                    self.board_offset_y + disp_r * self.square_size,
-                    self.square_size,
-                    self.square_size
-                )
-                pygame.draw.rect(self.screen, color, sq_rect)
+        if theme.get('textured'):
+            # Subtle iron/bronze arena frame
+            pygame.draw.rect(self.screen, (92, 82, 66), border_rect, width=2, border_radius=6)
+            board_surf = self.assets.get_battleground_surface(self.square_size)
+            self.screen.blit(board_surf, (self.board_offset_x + ox, self.board_offset_y + oy))
+        else:
+            for r in range(8):
+                for c in range(8):
+                    disp_r = (7 - r) if self.flipped else r
+                    disp_c = (7 - c) if self.flipped else c
+                    color = theme['light'] if (r + c) % 2 == 0 else theme['dark']
+                    sq_rect = pygame.Rect(
+                        self.board_offset_x + disp_c * self.square_size + ox,
+                        self.board_offset_y + disp_r * self.square_size + oy,
+                        self.square_size,
+                        self.square_size
+                    )
+                    pygame.draw.rect(self.screen, color, sq_rect)
 
         # Coordinate labels
         for i in range(8):
             col_idx = (7 - i) if self.flipped else i
             file_char = chr(ord('a') + col_idx)
             lbl = self.font_small.render(file_char, True, TEXT_MUTED)
-            self.screen.blit(lbl, (self.board_offset_x + i * self.square_size + 36, self.board_offset_y + self.board_size + 6))
+            self.screen.blit(lbl, (self.board_offset_x + i * self.square_size + 36 + ox, self.board_offset_y + self.board_size + 8 + oy))
 
             row_idx = i if self.flipped else (7 - i)
             rank_char = str(row_idx + 1)
             lbl2 = self.font_small.render(rank_char, True, TEXT_MUTED)
-            self.screen.blit(lbl2, (self.board_offset_x - 18, self.board_offset_y + i * self.square_size + 32))
+            self.screen.blit(lbl2, (self.board_offset_x - 20 + ox, self.board_offset_y + i * self.square_size + 32 + oy))
 
     def draw_highlights(self):
         theme = self.assets.get_theme()
@@ -430,12 +510,12 @@ class GameApp:
             pulse = int((abs((self.pulse_timer % 2.0) - 1.0)) * 60) + 180  # pulse alpha 180..240
 
             for c in range(8):
-                sx, sy = self.sq_to_screen(active_rank, c)
+                sx, sy = self.sq_to_screen(active_rank, c, apply_shake=True)
                 sq_rect = pygame.Rect(sx, sy, self.square_size, self.square_size)
                 is_hover = sq_rect.collidepoint(self.mouse_pos)
 
                 s = pygame.Surface((self.square_size, self.square_size), pygame.SRCALPHA)
-                fill_color = (241, 196, 15, 90 if is_hover else 40)
+                fill_color = (241, 196, 15, 95 if is_hover else 42)
                 s.fill(fill_color)
                 self.screen.blit(s, (sx, sy))
 
@@ -455,7 +535,7 @@ class GameApp:
         if self.board.move_history:
             last_move, _ = self.board.move_history[-1]
             for sq in [last_move.from_sq, last_move.to_sq]:
-                x, y = self.sq_to_screen(*sq)
+                x, y = self.sq_to_screen(*sq, apply_shake=True)
                 s = pygame.Surface((self.square_size, self.square_size), pygame.SRCALPHA)
                 s.fill(theme['last_move'])
                 self.screen.blit(s, (x, y))
@@ -464,14 +544,14 @@ class GameApp:
         if self.board.is_in_check(self.board.turn):
             king_sq = self.board.find_king(self.board.turn)
             if king_sq:
-                kx, ky = self.sq_to_screen(*king_sq)
+                kx, ky = self.sq_to_screen(*king_sq, apply_shake=True)
                 s = pygame.Surface((self.square_size, self.square_size), pygame.SRCALPHA)
                 s.fill(theme['check'])
                 self.screen.blit(s, (kx, ky))
 
         # Selected square highlight & target dots
         if self.selected_sq:
-            sx, sy = self.sq_to_screen(*self.selected_sq)
+            sx, sy = self.sq_to_screen(*self.selected_sq, apply_shake=True)
             s = pygame.Surface((self.square_size, self.square_size), pygame.SRCALPHA)
             s.fill(theme['highlight'])
             self.screen.blit(s, (sx, sy))
@@ -482,25 +562,68 @@ class GameApp:
                     continue
                 drawn_targets.add(move.to_sq)
 
-                mx, my = self.sq_to_screen(*move.to_sq)
+                mx, my = self.sq_to_screen(*move.to_sq, apply_shake=True)
                 dot_surf = pygame.Surface((self.square_size, self.square_size), pygame.SRCALPHA)
                 if move.captured_piece or move.is_en_passant:
-                    pygame.draw.circle(dot_surf, (231, 76, 60, 200), (self.square_size // 2, self.square_size // 2), self.square_size // 2 - 4, width=5)
+                    pygame.draw.circle(dot_surf, (231, 76, 60, 210), (self.square_size // 2, self.square_size // 2), self.square_size // 2 - 4, width=5)
                 elif move.reveals_hidden_queen:
                     pygame.draw.circle(dot_surf, (241, 196, 15, 230), (self.square_size // 2, self.square_size // 2), 14)
                 else:
-                    pygame.draw.circle(dot_surf, (46, 204, 113, 190), (self.square_size // 2, self.square_size // 2), 10)
+                    pygame.draw.circle(dot_surf, (46, 204, 113, 195), (self.square_size // 2, self.square_size // 2), 10)
                 self.screen.blit(dot_surf, (mx, my))
 
+    def _get_anim_hidden_squares(self):
+        anim = self.combat_fx.active_anim
+        if anim is None:
+            return set()
+        hidden = {anim.move.from_sq}
+        if anim.is_capture:
+            if anim.move.is_en_passant:
+                hidden.add((anim.move.from_sq[0], anim.move.to_sq[1]))
+            else:
+                hidden.add(anim.move.to_sq)
+        if anim.move.is_castling:
+            row = anim.move.from_sq[0]
+            if anim.move.to_sq[1] == 6:
+                hidden.add((row, 7))
+            elif anim.move.to_sq[1] == 2:
+                hidden.add((row, 0))
+        return hidden
+
+    def _draw_piece_at_center(self, color: str, piece_type: str, cx: float, cy: float,
+                              scale: float = 1.0, tilt_deg: float = 0.0, alpha: int = 255):
+        if alpha <= 0:
+            return
+        if self.assets.piece_style == 'warriors':
+            shadow = self.assets.get_shadow_surface(self.square_size)
+            if alpha < 255:
+                sh_copy = shadow.copy()
+                sh_copy.set_alpha(int(alpha * 0.7))
+                self.screen.blit(sh_copy, (int(cx - self.square_size / 2), int(cy - self.square_size / 2)))
+            else:
+                self.screen.blit(shadow, (int(cx - self.square_size / 2), int(cy - self.square_size / 2)))
+
+        img = self.assets.load_piece_image(color, piece_type, self.square_size)
+        if abs(scale - 1.0) > 0.01 or abs(tilt_deg) > 0.5:
+            img = pygame.transform.rotozoom(img, tilt_deg, scale)
+        if alpha < 255:
+            img = img.copy()
+            img.set_alpha(alpha)
+        img_rect = img.get_rect(center=(int(cx), int(cy)))
+        self.screen.blit(img, img_rect)
+
     def draw_pieces(self):
+        hidden_squares = self._get_anim_hidden_squares()
         for r in range(8):
             for c in range(8):
+                if (r, c) in hidden_squares:
+                    continue
                 piece = self.board.grid[r][c]
                 if piece:
-                    x, y = self.sq_to_screen(r, c)
-                    img = self.assets.load_piece_image(piece.color, piece.display_type, self.square_size)
-                    img_rect = img.get_rect(center=(x + self.square_size // 2, y + self.square_size // 2))
-                    self.screen.blit(img, img_rect)
+                    x, y = self.sq_to_screen(r, c, apply_shake=True)
+                    cx = x + self.square_size / 2
+                    cy = y + self.square_size / 2
+                    self._draw_piece_at_center(piece.color, piece.display_type, cx, cy)
 
                     # Subtle Badge on own unrevealed hidden queen
                     if piece.is_hidden_queen and not piece.is_revealed:
@@ -512,6 +635,40 @@ class GameApp:
                             q_lbl = self.font_small.render("Q", True, (20, 20, 20))
                             crown_surf.blit(q_lbl, (4, 1))
                             self.screen.blit(crown_surf, (x + self.square_size - 22, y + 4))
+
+    def draw_animated_pieces(self):
+        anim = self.combat_fx.active_anim
+        if anim is None:
+            return
+        ox, oy = self._shake_offset
+
+        # 1. Bracing / defeated defender during capture clash
+        if anim.is_capture and anim.captured_color and anim.captured_type:
+            dx, dy, dtilt, dalpha = self.combat_fx.get_defender_transform()
+            self._draw_piece_at_center(
+                anim.captured_color, anim.captured_type,
+                dx + ox, dy + oy, scale=1.0, tilt_deg=dtilt, alpha=dalpha
+            )
+
+        # 2. Castling rook marching into position
+        rook_pos = self.combat_fx.get_rook_castle_pos()
+        if rook_pos is not None:
+            self._draw_piece_at_center(
+                anim.attacker_color, 'rook',
+                rook_pos[0] + ox, rook_pos[1] + oy, scale=1.0, tilt_deg=0.0, alpha=255
+            )
+
+        # 3. Charging / striking attacker
+        ax, ay, ascale, atilt = self.combat_fx.get_attacker_transform()
+        draw_type = anim.attacker_type
+        if anim.is_reveal and anim.progress >= 0.52:
+            draw_type = 'queen'
+        elif not anim.is_reveal and anim.progress >= 0.90:
+            draw_type = anim.attacker_end_type
+        self._draw_piece_at_center(
+            anim.attacker_color, draw_type,
+            ax + ox, ay + oy, scale=ascale, tilt_deg=atilt, alpha=255
+        )
 
     def draw_side_panel(self):
         title_surf = self.font_large.render("HIDDEN QUEEN CHESS", True, TEXT_WHITE)

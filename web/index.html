@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Hidden Queen Chess — 3D Warrior Battle</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/static/vendor/three.module.min.js"
+      }
+    }
+  </script>
+</head>
+<body class="theme-battleground">
+  <div class="app-shell">
+    <header class="mobile-topbar">
+      <div class="brand-compact">
+        <span class="crown-icon" aria-hidden="true">&#9813;</span>
+        <div>
+          <h1>HIDDEN QUEEN 3D</h1>
+          <span id="engineBadgeMobile" class="engine-sub">Stockfish 19 • Medium</span>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button id="btnSoundMobile" class="icon-btn" title="Toggle Sound" aria-label="Toggle Sound">&#128266;</button>
+        <button id="btnNewMobile" class="pill-btn primary-btn">New</button>
+      </div>
+    </header>
+
+    <main class="arena-layout">
+      <section class="battlefield-column">
+        <div id="topHud" class="player-hud">
+          <div class="player-identity">
+            <span class="army-dot army-black"></span>
+            <span id="topPlayerName" class="player-name">Black (AI: Medium)</span>
+            <span id="topThinking" class="thinking-badge hidden">Thinking...</span>
+          </div>
+          <div id="topClock" class="player-clock">10:00</div>
+        </div>
+
+        <div id="statusBanner" class="status-banner tone-gold" role="status" aria-live="polite">
+          Tap any White pawn to deploy your Hidden Queen!
+        </div>
+
+        <!-- 3D WebGL Battlefield -->
+        <div id="boardStage" class="board-stage">
+          <div id="boardFrame" class="board-frame">
+            <div id="arena3d" class="arena-3d" aria-label="3D Hidden Queen Chess Arena"></div>
+            <div id="calloutLayer" class="callout-layer"></div>
+            <div id="pieceTooltip" class="piece-tooltip hidden"></div>
+            <div class="camera-hint">Drag to orbit • Scroll/pinch to zoom</div>
+
+            <!-- Promotion Modal -->
+            <div id="promotionModal" class="board-modal hidden" role="dialog" aria-modal="true" aria-label="Promote Pawn">
+              <div class="modal-card">
+                <h3>Promote Your Warrior</h3>
+                <div class="promo-options">
+                  <button class="promo-choice" data-promo="queen" title="Queen">
+                    <img alt="Queen" /><span>Queen</span>
+                  </button>
+                  <button class="promo-choice" data-promo="rook" title="Rook">
+                    <img alt="Rook" /><span>Rook</span>
+                  </button>
+                  <button class="promo-choice" data-promo="bishop" title="Bishop">
+                    <img alt="Bishop" /><span>Bishop</span>
+                  </button>
+                  <button class="promo-choice" data-promo="knight" title="Knight">
+                    <img alt="Knight" /><span>Knight</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Game Over Modal -->
+            <div id="gameOverModal" class="board-modal hidden" role="dialog" aria-modal="true" aria-label="Game Over">
+              <div class="modal-card gameover-card">
+                <div class="gameover-crest">&#9876;</div>
+                <h3 id="gameOverTitle">Victory!</h3>
+                <p id="gameOverSub">Tap New Battle to play again.</p>
+                <button id="btnPlayAgain" class="pill-btn primary-btn">New Battle</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="bottomHud" class="player-hud active-turn">
+          <div class="player-identity">
+            <span class="army-dot army-white"></span>
+            <span id="bottomPlayerName" class="player-name">White (You)</span>
+          </div>
+          <div id="bottomClock" class="player-clock">10:00</div>
+        </div>
+
+        <div class="mobile-quickbar">
+          <button id="btnUndoMobile" class="control-btn">Undo</button>
+          <button id="btnAutoHqMobile" class="control-btn accent-gold-btn">Auto HQ</button>
+          <button id="btnCameraMobile" class="control-btn">Cam: 3D</button>
+          <button id="btnToggleDrawer" class="control-btn">Panel &#9662;</button>
+        </div>
+      </section>
+
+      <aside id="commandPanel" class="command-panel">
+        <div class="panel-header desktop-only">
+          <div class="panel-title-row">
+            <h2>HIDDEN QUEEN 3D</h2>
+            <button id="btnSoundDesktop" class="icon-btn" title="Toggle Sound" aria-label="Toggle Sound">&#128266;</button>
+          </div>
+          <p id="engineBadgeDesktop" class="engine-sub">Stockfish 19 • Medium (Club Player)</p>
+        </div>
+
+        <div class="panel-card move-log-card">
+          <div class="card-header">
+            <span>Battle Log</span>
+            <span id="moveCountBadge" class="count-badge">0 moves</span>
+          </div>
+          <div id="moveLogList" class="move-log-list">
+            <div class="empty-log">No moves yet. Choose your Hidden Queen!</div>
+          </div>
+        </div>
+
+        <div class="panel-card controls-card">
+          <div class="controls-grid">
+            <button id="btnNewDesktop" class="control-btn primary-btn">New Battle</button>
+            <button id="btnUndoDesktop" class="control-btn">Undo Move</button>
+            <button id="btnMode" class="control-btn">Mode: vs AI</button>
+            <button id="btnDifficulty" class="control-btn">AI: Medium</button>
+            <button id="btnFlipDesktop" class="control-btn">Flip Board</button>
+            <button id="btnAutoHqDesktop" class="control-btn accent-gold-btn">Auto-Pick HQ</button>
+            <button id="btnTheme" class="control-btn">Arena: Stone</button>
+            <button id="btnCameraDesktop" class="control-btn">Cam: 3D Battle</button>
+          </div>
+        </div>
+
+        <div class="panel-card legend-card">
+          <div class="legend-item"><span class="legend-dot dot-move"></span> March Move</div>
+          <div class="legend-item"><span class="legend-dot dot-capture"></span> Sword Clash</div>
+          <div class="legend-item"><span class="legend-dot dot-reveal"></span> Hidden Queen Reveal</div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

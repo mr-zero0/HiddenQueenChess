@@ -26,7 +26,7 @@ from .combat_fx import CombatFXManager
 class GameApp:
     def __init__(self, images_dir: str = 'assets/images'):
         pygame.init()
-        pygame.display.set_caption("Hidden Queen Chess - Python Edition (with Stockfish)")
+        pygame.display.set_caption("Hidden Queen Chess")
 
         self.width = 1040
         self.height = 720

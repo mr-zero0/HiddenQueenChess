@@ -1,5 +1,5 @@
 """
-Hidden Queen Chess - Python Edition
+Hidden Queen Chess
 Entrypoint for launching the game.
 """
 import sys

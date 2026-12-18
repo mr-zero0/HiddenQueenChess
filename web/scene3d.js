@@ -1,5 +1,5 @@
 /**
- * AAA Photorealistic 3D Warrior Battle Arena for Hidden Queen Chess (Three.js).
+ * Photorealistic 3D Arena for Hidden Queen Chess (Three.js).
  * Features:
  * - Procedural Studio IBL Environment Reflections (PMREMGenerator) for realistic gold/steel gleam
  * - Procedural diffuse + bump stone/wood 3D board textures, corner rivets, and PCF soft shadows

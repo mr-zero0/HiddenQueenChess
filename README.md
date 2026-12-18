@@ -1,4 +1,4 @@
-# Hidden Queen Chess — 3D Warrior Battle & Python Edition
+# Hidden Queen Chess
 
 **Live Web App:** [hidden-queen-chess.vercel.app](https://hidden-queen-chess.vercel.app)
 

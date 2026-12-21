@@ -4,14 +4,17 @@ Exposes the Python chess_engine and Stockfish/Minimax AI over a clean JSON API
 and serves the responsive warrior-battle web UI and assets.
 """
 import base64
+import functools
 import hashlib
 import hmac
 import json
+import logging
 import os
 import random
+import secrets
 import uuid
 import zlib
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Mapping, Optional, Tuple
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -107,7 +110,10 @@ class GameSession:
         grid_data = self._serialize_grid()
 
         legal_moves_data = []
-        if self.state == "PLAYING":
+        # Against the AI only the human side's moves go to the browser: Black's list would
+        # flag its Hidden Queen's moves and give away which pawn it is.
+        human_to_move = self.game_mode == "pvp" or self.board.turn == "white"
+        if self.state == "PLAYING" and human_to_move:
             for m in self.board.get_legal_moves():
                 legal_moves_data.append({
                     "from_sq": list(m.from_sq),
@@ -152,7 +158,7 @@ class GameSession:
             "game_mode": self.game_mode,
             "difficulty": self.difficulty,
             "difficulty_label": DIFFICULTY_LEVELS[self.difficulty]["name"],
-            "engine": "Stockfish 19" if self.ai.stockfish else "Minimax Engine",
+            "engine": engine_label(self.ai),
             "grid": grid_data,
             "legal_moves": legal_moves_data,
             "move_history": history_pairs,
@@ -165,14 +171,63 @@ class GameSession:
         }
 
 
+logger = logging.getLogger("hidden_queen")
+
 # Session store with capacity cap + stateless signed token recovery for serverless deployments
 SESSIONS: Dict[str, GameSession] = {}
 MAX_SESSIONS = 200
-SESSION_SECRET = os.environ.get("SESSION_SECRET", "hq-chess-serverless-hmac-key-2026").encode("utf-8")
+TOKEN_NONCE_BYTES = 16
+TOKEN_SIG_HEX_CHARS = 32
+
+
+def load_session_secret(env: Mapping[str, str]) -> bytes:
+    configured = env.get("SESSION_SECRET")
+    if configured:
+        return configured.encode("utf-8")
+    # A published default would let anyone forge tokens. A random key is safe, but tokens
+    # then only survive within one server instance: set SESSION_SECRET in production.
+    logger.warning("SESSION_SECRET is not set; using a random per-process key")
+    return secrets.token_bytes(32)
+
+
+SESSION_SECRET = load_session_secret(os.environ)
+
+
+def engine_label(ai: ChessAI) -> str:
+    return "Stockfish 19" if ai.stockfish else "Minimax Engine"
+
+
+@functools.lru_cache(maxsize=1)
+def engine_name() -> str:
+    return engine_label(ChessAI(color="black", difficulty="medium"))
+
+
+def _derive_key(purpose: bytes) -> bytes:
+    return hmac.new(SESSION_SECRET, purpose, hashlib.sha256).digest()
+
+
+def _keystream_xor(data: bytes, nonce: bytes) -> bytes:
+    """Encrypt/decrypt with HMAC-SHA256 in counter mode (a PRF-based stream cipher)."""
+    enc_key = _derive_key(b"hq-token-encrypt")
+    out = bytearray()
+    for block_index in range(0, (len(data) + 31) // 32):
+        block = hmac.new(enc_key, nonce + block_index.to_bytes(4, "big"), hashlib.sha256).digest()
+        chunk = data[block_index * 32:(block_index + 1) * 32]
+        out.extend(b ^ k for b, k in zip(chunk, block))
+    return bytes(out)
+
+
+def _token_signature(b64: str) -> str:
+    mac_key = _derive_key(b"hq-token-sign")
+    return hmac.new(mac_key, b64.encode("ascii"), hashlib.sha256).hexdigest()[:TOKEN_SIG_HEX_CHARS]
 
 
 def encode_session_token(sess: GameSession) -> str:
-    """Encode complete game state into a compact, HMAC-signed stateless token."""
+    """Encode the complete game state into a compact, encrypted and signed stateless token.
+
+    The payload holds both Hidden Queen identities, so it is encrypted (not just signed)
+    before it reaches the browser.
+    """
     moves_list = [
         [m.from_sq[0], m.from_sq[1], m.to_sq[0], m.to_sq[1], m.promotion_choice]
         for m, _ in sess.board.move_history
@@ -188,20 +243,21 @@ def encode_session_token(sess: GameSession) -> str:
         "r": sess.game_over_reason,
     }
     raw = zlib.compress(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
-    b64 = base64.urlsafe_b64encode(raw).decode("ascii")
-    sig = hmac.new(SESSION_SECRET, b64.encode("ascii"), hashlib.sha256).hexdigest()[:24]
-    return f"{b64}.{sig}"
+    nonce = secrets.token_bytes(TOKEN_NONCE_BYTES)
+    b64 = base64.urlsafe_b64encode(nonce + _keystream_xor(raw, nonce)).decode("ascii")
+    return f"{b64}.{_token_signature(b64)}"
 
 
 def decode_session_payload(token: Optional[str]) -> Optional[dict]:
     if not token or "." not in token:
         return None
     b64, sig = token.rsplit(".", 1)
-    expected = hmac.new(SESSION_SECRET, b64.encode("ascii"), hashlib.sha256).hexdigest()[:24]
-    if not hmac.compare_digest(sig, expected):
+    if not hmac.compare_digest(sig, _token_signature(b64)):
         return None
     try:
-        raw = zlib.decompress(base64.urlsafe_b64decode(b64.encode("ascii")))
+        blob = base64.urlsafe_b64decode(b64.encode("ascii"))
+        nonce, ciphertext = blob[:TOKEN_NONCE_BYTES], blob[TOKEN_NONCE_BYTES:]
+        raw = zlib.decompress(_keystream_xor(ciphertext, nonce))
         data = json.loads(raw.decode("utf-8"))
         return data if isinstance(data, dict) else None
     except Exception:
@@ -412,11 +468,7 @@ def serve_favicon_svg():
 
 @app.get("/api/health")
 def health():
-    probe = ChessAI(color="black", difficulty="medium")
-    return {
-        "ok": True,
-        "engine": "Stockfish 19" if probe.stockfish else "Minimax Engine",
-    }
+    return {"ok": True, "engine": engine_name()}
 
 
 @app.post("/api/game/new")

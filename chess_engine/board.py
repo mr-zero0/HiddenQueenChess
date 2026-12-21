@@ -220,14 +220,20 @@ class Board:
         return False
 
     def is_square_attacked(self, row: int, col: int, by_color: str) -> bool:
-        """Returns True if (row, col) is attacked by any piece of `by_color`."""
+        """Returns True if (row, col) is visibly attacked by any piece of `by_color`.
+
+        Pieces attack as they appear (display_type): an unrevealed Hidden Queen threatens
+        only like a pawn. Counting its secret queen lines here would make check detection
+        and king-move legality reveal where it hides; instead a king left on one of those
+        lines can be captured by the Hidden Queen's ambush.
+        """
         # 1. Pawn attacks (from perspective of attacking color)
         pawn_dir = 1 if by_color == 'white' else -1
         for dc in [-1, 1]:
             pr, pc = row + pawn_dir, col + dc
             if 0 <= pr < 8 and 0 <= pc < 8:
                 p = self.grid[pr][pc]
-                if p and p.color == by_color and p.piece_type == 'pawn':
+                if p and p.color == by_color and p.display_type == 'pawn':
                     return True
 
         # 2. Knight attacks
@@ -251,7 +257,7 @@ class Board:
                     if p and p.color == by_color and p.piece_type == 'king':
                         return True
 
-        # 4. Straight rays (Rook, Queen, Hidden Queen)
+        # 4. Straight rays (Rook, Queen, revealed Hidden Queen)
         straight_dirs = [(-1, 0), (1, 0), (0, -1), (0, 1)]
         for dr, dc in straight_dirs:
             r, c = row + dr, col + dc
@@ -259,13 +265,13 @@ class Board:
                 p = self.grid[r][c]
                 if p:
                     if p.color == by_color:
-                        if p.piece_type in ['rook', 'queen'] or p.is_hidden_queen:
+                        if p.display_type in ['rook', 'queen']:
                             return True
                     break
                 r += dr
                 c += dc
 
-        # 5. Diagonal rays (Bishop, Queen, Hidden Queen)
+        # 5. Diagonal rays (Bishop, Queen, revealed Hidden Queen)
         diag_dirs = [(-1, -1), (-1, 1), (1, -1), (1, 1)]
         for dr, dc in diag_dirs:
             r, c = row + dr, col + dc
@@ -273,7 +279,7 @@ class Board:
                 p = self.grid[r][c]
                 if p:
                     if p.color == by_color:
-                        if p.piece_type in ['bishop', 'queen'] or p.is_hidden_queen:
+                        if p.display_type in ['bishop', 'queen']:
                             return True
                     break
                 r += dr
@@ -516,6 +522,9 @@ class Board:
         piece = self.grid[fr][fc]
         if not piece:
             return False
+        # A disguised Hidden Queen making a pawn move is a pawn move (keeps the disguise);
+        # a revealed or revealing Hidden Queen moves as a queen.
+        is_pawn_move = piece.display_type == 'pawn' and not move.reveals_hidden_queen
 
         # Save snapshot for undo
         state_snapshot = {
@@ -556,13 +565,13 @@ class Board:
 
         # En passant target update
         direction = -1 if piece.color == 'white' else 1
-        if piece.piece_type == 'pawn' and abs(tr - fr) == 2:
+        if is_pawn_move and abs(tr - fr) == 2:
             self.en_passant_target = (fr + direction, fc)
         else:
             self.en_passant_target = None
 
         # Clock updates (50-move rule: reset on pawn move or capture)
-        if piece.piece_type == 'pawn' or move.captured_piece:
+        if is_pawn_move or move.captured_piece:
             self.halfmove_clock = 0
         else:
             self.halfmove_clock += 1
@@ -664,8 +673,19 @@ class Board:
 
         return False
 
+    def captured_king_color(self) -> Optional[str]:
+        """Color whose king was taken by a Hidden Queen ambush, if any."""
+        for color in ('white', 'black'):
+            if self.find_king(color) is None:
+                return color
+        return None
+
     def is_game_over(self) -> Tuple[bool, str]:
         """Returns (is_over, reason)."""
+        fallen = self.captured_king_color()
+        if fallen:
+            winner = 'Black' if fallen == 'white' else 'White'
+            return True, f"Royal Ambush! Hidden Queen captured the King. {winner} wins!"
         if self.is_checkmate():
             winner = 'Black' if self.turn == 'white' else 'White'
             return True, f"Checkmate! {winner} wins!"
@@ -724,6 +744,9 @@ class Board:
 
         if move.reveals_hidden_queen:
             san += "!"
+
+        if move.captured_piece and move.captured_piece.piece_type == 'king':
+            return san + "#"
 
         # Check / Checkmate suffix
         self._apply_raw_move(move)

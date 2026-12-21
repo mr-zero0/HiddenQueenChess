@@ -160,6 +160,11 @@ class ChessAI:
         if not hq_revealing_moves:
             return None
 
+        # Royal Ambush: the enemy king walked onto one of our secret queen lines
+        for m in hq_revealing_moves:
+            if m.captured_piece and m.captured_piece.piece_type == 'king':
+                return m
+
         # Check for immediate checkmate with hidden queen
         for m in hq_revealing_moves:
             if m.san.endswith('#'):
@@ -248,6 +253,9 @@ class ChessAI:
             return min_eval, best_move
 
     def _evaluate_board(self, board: Board) -> int:
+        fallen = board.captured_king_color()
+        if fallen:
+            return -99999 if fallen == 'white' else 99999
         if board.is_checkmate():
             return -99999 if board.turn == 'white' else 99999
         if board.is_stalemate() or board.is_threefold_repetition() or board.is_fifty_move_rule():

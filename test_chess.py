@@ -300,3 +300,84 @@ def test_hidden_queen_vs_normal_pawn_promotion():
     assert hq_moves[0].reveals_hidden_queen is True
 
 
+def _empty_board_with_kings(white_king=(7, 0), black_king=(0, 7)) -> Board:
+    board = Board()
+    board.grid = [[None for _ in range(8)] for _ in range(8)]
+    board.grid[white_king[0]][white_king[1]] = Piece('white', 'king', 'white-king')
+    board.grid[black_king[0]][black_king[1]] = Piece('black', 'king', 'black-king')
+    board.castling_rights = {'white': {'K': False, 'Q': False}, 'black': {'K': False, 'Q': False}}
+    return board
+
+
+def test_unrevealed_hidden_queen_double_push_keeps_pawn_en_passant_disguise():
+    board = Board()
+    board.set_hidden_queen('white', 'white-pawn-5')  # e2
+    board.halfmove_clock = 7
+    move = next(m for m in board.get_legal_moves() if m.from_sq == (6, 4) and m.to_sq == (4, 4))
+    board.make_move(move)
+    assert board.en_passant_target == algebraic_to_square('e3')
+    assert board.halfmove_clock == 0
+
+
+def test_revealed_hidden_queen_vertical_two_square_slide_creates_no_en_passant():
+    board = _empty_board_with_kings()
+    hq = Piece('white', 'pawn', 'white-pawn-6', is_hidden_queen=True, is_revealed=True, has_moved=True)
+    board.grid[5][5] = hq  # f3
+    board.grid[3][4] = Piece('black', 'pawn', 'black-pawn-5', has_moved=True)  # e5
+    board.halfmove_clock = 10
+
+    slide = next(m for m in board.get_legal_moves('white') if m.from_sq == (5, 5) and m.to_sq == (3, 5))
+    board.make_move(slide)
+
+    assert board.en_passant_target is None
+    assert not [m for m in board.get_legal_moves('black') if m.is_en_passant]
+    # A queen move is not a pawn move: the 50-move clock keeps counting
+    assert board.halfmove_clock == 11
+
+
+def test_unrevealed_enemy_hidden_queen_does_not_restrict_king_moves():
+    board = _empty_board_with_kings(white_king=(6, 4), black_king=(0, 0))  # Ke2, Ka8
+    board.grid[1][5] = Piece('black', 'pawn', 'black-pawn-6', is_hidden_queen=True)  # f7, f-file open
+    king_moves = {m.to_sq for m in board.get_legal_moves('white') if m.from_sq == (6, 4)}
+    assert algebraic_to_square('f3') in king_moves
+
+
+def test_unrevealed_hidden_queen_does_not_give_check():
+    board = _empty_board_with_kings(white_king=(7, 0), black_king=(0, 4))  # Ka1, Ke8
+    board.grid[4][4] = Piece('white', 'pawn', 'white-pawn-5', is_hidden_queen=True, has_moved=True)  # e4
+    board.turn = 'black'
+    assert board.is_in_check('black') is False
+    assert board.is_game_over() == (False, "")
+
+
+def test_revealed_hidden_queen_gives_check():
+    board = _empty_board_with_kings(white_king=(7, 0), black_king=(0, 4))
+    board.grid[4][4] = Piece('white', 'pawn', 'white-pawn-5', is_hidden_queen=True, is_revealed=True, has_moved=True)
+    assert board.is_in_check('black') is True
+
+
+def test_hidden_queen_ambush_captures_exposed_king_and_wins():
+    board = _empty_board_with_kings(white_king=(7, 0), black_king=(0, 4))  # Ka1, Ke8
+    board.grid[4][4] = Piece('white', 'pawn', 'white-pawn-5', is_hidden_queen=True, has_moved=True)  # e4
+
+    regicide = next(m for m in board.get_legal_moves('white') if m.from_sq == (4, 4) and m.to_sq == (0, 4))
+    assert regicide.reveals_hidden_queen is True
+    assert regicide.captured_piece.piece_type == 'king'
+    assert regicide.san.endswith('#')
+
+    board.make_move(regicide)
+    is_over, reason = board.is_game_over()
+    assert is_over is True
+    assert "White wins" in reason
+    assert "Ambush" in reason
+
+
+def test_ai_springs_hidden_queen_ambush_on_exposed_king():
+    board = _empty_board_with_kings(white_king=(7, 0), black_king=(0, 4))
+    board.grid[4][4] = Piece('white', 'pawn', 'white-pawn-5', is_hidden_queen=True, has_moved=True)
+    board.grid[6][7] = Piece('white', 'pawn', 'white-pawn-8')
+    ai = ChessAI(color='white', difficulty='medium')
+    move = ai.get_best_move(board)
+    assert move.captured_piece is not None and move.captured_piece.piece_type == 'king'
+
+

@@ -1,10 +1,86 @@
 """
 Integration tests for the Hidden Queen Chess FastAPI web backend.
 """
+import base64
+import zlib
+
 from fastapi.testclient import TestClient
+import web_app
 from web_app import app, SESSIONS
 
 client = TestClient(app)
+
+
+def _readable_token_text(token: str) -> str:
+    b64 = token.rsplit(".", 1)[0]
+    raw = base64.urlsafe_b64decode(b64 + "=" * (-len(b64) % 4))
+    try:
+        return zlib.decompress(raw).decode("utf-8", errors="ignore")
+    except zlib.error:
+        return raw.decode("latin-1")
+
+
+def test_session_token_does_not_expose_hidden_queens():
+    res = client.post("/api/game/new", json={"mode": "pvp", "difficulty": "medium"}).json()
+    sid = res["session_id"]
+    client.post("/api/game/select-hq", json={"session_id": sid, "square": [6, 4]})
+    data = client.post("/api/game/select-hq", json={"session_id": sid, "square": [1, 3]}).json()
+
+    text = _readable_token_text(data["session_token"])
+    assert "pawn-" not in text
+    assert "whq" not in text and "bhq" not in text
+
+
+def test_tampered_session_token_is_rejected():
+    res = client.post("/api/game/new", json={"mode": "pvp", "difficulty": "medium"}).json()
+    sid = res["session_id"]
+    tok = res["session_token"]
+    b64, sig = tok.rsplit(".", 1)
+    flipped = ("A" if b64[5] != "A" else "B")
+    forged = f"{b64[:5]}{flipped}{b64[6:]}.{sig}"
+
+    SESSIONS.clear()
+    r = client.post(
+        "/api/game/select-hq",
+        json={"session_id": sid, "square": [6, 4]},
+        headers={"X-Session-Token": forged},
+    )
+    assert r.status_code == 404
+
+
+def test_ai_mode_never_sends_the_ai_side_legal_moves():
+    res = client.post("/api/game/new", json={"mode": "ai", "difficulty": "easy"}).json()
+    sid = res["session_id"]
+    client.post("/api/game/select-hq", json={"session_id": sid, "square": [6, 4]})
+    after = client.post("/api/game/move", json={"session_id": sid, "from_sq": [6, 3], "to_sq": [4, 3]}).json()
+    assert after["turn"] == "black"
+    assert after["legal_moves"] == []
+
+
+def test_session_secret_falls_back_to_random_not_a_known_default():
+    a = web_app.load_session_secret({})
+    b = web_app.load_session_secret({})
+    assert a != b
+    assert len(a) >= 32
+    assert web_app.load_session_secret({"SESSION_SECRET": "configured"}) == b"configured"
+
+
+def test_health_does_not_start_a_new_engine_every_call(monkeypatch):
+    created = []
+
+    class CountingAI:
+        def __init__(self, *args, **kwargs):
+            created.append(1)
+            self.stockfish = None
+
+    monkeypatch.setattr(web_app, "ChessAI", CountingAI)
+    web_app.engine_name.cache_clear()
+    try:
+        assert client.get("/api/health").json()["engine"] == "Minimax Engine"
+        assert client.get("/api/health").json()["engine"] == "Minimax Engine"
+        assert len(created) == 1
+    finally:
+        web_app.engine_name.cache_clear()
 
 
 def test_web_index_and_health():

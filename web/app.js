@@ -5,87 +5,316 @@
  */
 import { Arena3D } from '/static/scene3d.js';
 
+/**
+ * Physically-inspired combat foley, synthesised on the fly (no samples to download):
+ * - steel rings with inharmonic partials of a struck blade (bar modes), higher modes dying faster
+ * - filtered-noise air for sword swings, low thumps for bodies and armour, gritty transients
+ * - a short generated room reverb so everything sits in the same stone hall
+ */
 class CombatAudio {
   constructor() {
     this.enabled = true;
     this.ctx = null;
+    this.master = null;
+    this.reverbSend = null;
+    this.noiseBuffer = null;
   }
 
   ensureCtx() {
     if (!this.enabled) return null;
     if (!this.ctx) {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (AudioCtx) this.ctx = new AudioCtx();
+      if (!AudioCtx) return null;
+      this.ctx = new AudioCtx();
+      this._buildGraph();
     }
-    if (this.ctx && this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => {});
+    if (this.ctx.state === 'suspended') {
+      this.ctx.resume().catch((err) => console.warn('Audio resume blocked', err));
     }
     return this.ctx;
   }
 
-  playTone(freqs, duration = 0.12, gainPeak = 0.18, noiseMix = 0.0) {
-    const ctx = this.ensureCtx();
-    if (!ctx) return;
-    const now = ctx.currentTime;
+  _buildGraph() {
+    const ctx = this.ctx;
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -14;
+    comp.knee.value = 8;
+    comp.ratio.value = 4;
+    comp.attack.value = 0.002;
+    comp.release.value = 0.12;
+    comp.connect(ctx.destination);
+    this.master = ctx.createGain();
+    this.master.gain.value = 0.9;
+    this.master.connect(comp);
 
-    freqs.forEach(([freq, amp]) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(freq, now);
-      osc.frequency.exponentialRampToValueAtTime(Math.max(40, freq * 0.72), now + duration);
-      gain.gain.setValueAtTime(amp * gainPeak, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + duration);
-    });
-
-    if (noiseMix > 0) {
-      const bufferSize = Math.floor(ctx.sampleRate * duration);
-      const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
-      const data = buffer.getChannelData(0);
-      for (let i = 0; i < bufferSize; i++) {
-        data[i] = (Math.random() * 2 - 1) * Math.exp((-6 * i) / bufferSize);
+    // Stone-hall impulse: decaying noise with darker tail, ~0.9 s
+    const len = Math.floor(ctx.sampleRate * 0.9);
+    const ir = ctx.createBuffer(2, len, ctx.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const d = ir.getChannelData(ch);
+      let lp = 0;
+      for (let i = 0; i < len; i++) {
+        const t = i / len;
+        lp += ((Math.random() * 2 - 1) - lp) * (0.55 - 0.4 * t);
+        d[i] = lp * Math.pow(1 - t, 3.2);
       }
-      const noise = ctx.createBufferSource();
-      noise.buffer = buffer;
-      const nGain = ctx.createGain();
-      nGain.gain.setValueAtTime(noiseMix * gainPeak, now);
-      nGain.gain.exponentialRampToValueAtTime(0.001, now + duration);
-      noise.connect(nGain);
-      nGain.connect(ctx.destination);
-      noise.start(now);
+    }
+    const verb = ctx.createConvolver();
+    verb.buffer = ir;
+    this.reverbSend = ctx.createGain();
+    this.reverbSend.gain.value = 0.22;
+    this.reverbSend.connect(verb);
+    verb.connect(this.master);
+
+    const nLen = ctx.sampleRate * 2;
+    this.noiseBuffer = ctx.createBuffer(1, nLen, ctx.sampleRate);
+    const nd = this.noiseBuffer.getChannelData(0);
+    for (let i = 0; i < nLen; i++) nd[i] = Math.random() * 2 - 1;
+  }
+
+  _out(node, wet = 1) {
+    node.connect(this.master);
+    if (wet > 0) {
+      const send = this.ctx.createGain();
+      send.gain.value = wet;
+      node.connect(send);
+      send.connect(this.reverbSend);
     }
   }
 
+  // Filtered noise burst with an attack/decay envelope and an optional filter sweep
+  _noise(at, dur, { type = 'bandpass', freq = 1000, freqEnd = null, Q = 1, gain = 0.3, attack = 0.004, wet = 1 } = {}) {
+    const ctx = this.ctx;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const filt = ctx.createBiquadFilter();
+    filt.type = type;
+    filt.Q.value = Q;
+    filt.frequency.setValueAtTime(freq, at);
+    if (freqEnd) filt.frequency.exponentialRampToValueAtTime(freqEnd, at + dur);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, at);
+    g.gain.exponentialRampToValueAtTime(gain, at + attack);
+    g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+    src.connect(filt);
+    filt.connect(g);
+    this._out(g, wet);
+    src.start(at, Math.random() * 1.5);
+    src.stop(at + dur + 0.02);
+  }
+
+  // Struck metal: sum of decaying sines at inharmonic ratios, slightly detuned for shimmer
+  _ring(at, base, { ratios = [1, 2.76, 5.4, 8.93], decay = 0.6, gain = 0.12, wet = 1 } = {}) {
+    const ctx = this.ctx;
+    ratios.forEach((r, i) => {
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      const f = base * r * (1 + (Math.random() - 0.5) * 0.012);
+      if (f > ctx.sampleRate / 2.2) return;
+      osc.frequency.setValueAtTime(f, at);
+      const g = ctx.createGain();
+      const amp = gain / (1 + i * 0.7);
+      const d = decay / (1 + i * 0.9);
+      g.gain.setValueAtTime(0.0001, at);
+      g.gain.exponentialRampToValueAtTime(amp, at + 0.0015);
+      g.gain.exponentialRampToValueAtTime(0.0001, at + d);
+      osc.connect(g);
+      this._out(g, wet);
+      osc.start(at);
+      osc.stop(at + d + 0.02);
+    });
+  }
+
+  // Pitched body thump (chest/armour hitting, boots on stone)
+  _thump(at, from, to, dur, gain) {
+    const ctx = this.ctx;
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(from, at);
+    osc.frequency.exponentialRampToValueAtTime(to, at + dur);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, at);
+    g.gain.exponentialRampToValueAtTime(gain, at + 0.004);
+    g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+    osc.connect(g);
+    this._out(g, 0.4);
+    osc.start(at);
+    osc.stop(at + dur + 0.02);
+  }
+
+  _now() {
+    const ctx = this.ensureCtx();
+    return ctx ? ctx.currentTime + 0.005 : null;
+  }
+
   playMove() {
-    this.playTone([[150, 0.7], [95, 0.5]], 0.1, 0.16, 0.35);
+    const t = this._now();
+    if (t === null) return;
+    this._noise(t, 0.07, { type: 'lowpass', freq: 700, gain: 0.16, wet: 0.3 });
+    this._thump(t, 140, 70, 0.08, 0.18);
+  }
+
+  playWhoosh() {
+    const t = this._now();
+    if (t === null) return;
+    this._noise(t, 0.2, { type: 'bandpass', freq: 380, freqEnd: 2600, Q: 1.4, gain: 0.22, attack: 0.07, wet: 0.25 });
   }
 
   playParry() {
-    this.playTone([[1760, 0.45], [2420, 0.35]], 0.13, 0.16, 0.45);
+    const t = this._now();
+    if (t === null) return;
+    this._noise(t, 0.025, { type: 'highpass', freq: 3200, gain: 0.35, attack: 0.001, wet: 0.5 });
+    this._ring(t, 1650 + Math.random() * 300, { ratios: [1, 1.47, 2.09, 2.56, 3.39], decay: 0.9, gain: 0.1 });
+    this._noise(t + 0.004, 0.12, { type: 'bandpass', freq: 5200, Q: 3, gain: 0.08, wet: 0.6 });
   }
 
-  playClash() {
-    this.playTone([[1320, 0.45], [1920, 0.35], [2680, 0.25], [140, 0.65]], 0.24, 0.24, 0.78);
+  playHit(royal = false) {
+    const t = this._now();
+    if (t === null) return;
+    // Blade biting armour: crack, crunch, low body mass and a short dull ring
+    this._noise(t, 0.03, { type: 'highpass', freq: 2400, gain: 0.4, attack: 0.001, wet: 0.4 });
+    this._noise(t, 0.16, { type: 'bandpass', freq: 1500, freqEnd: 500, Q: 0.9, gain: 0.32, attack: 0.002 });
+    this._thump(t, royal ? 110 : 130, 42, royal ? 0.34 : 0.22, royal ? 0.55 : 0.42);
+    this._ring(t, 720 + Math.random() * 120, { ratios: [1, 2.76, 5.4], decay: 0.32, gain: 0.07 });
+  }
+
+  playFall() {
+    const t = this._now();
+    if (t === null) return;
+    this._thump(t, 85, 36, 0.32, 0.5);
+    this._noise(t, 0.3, { type: 'lowpass', freq: 520, gain: 0.3, attack: 0.003 });
+    this._noise(t + 0.02, 0.18, { type: 'bandpass', freq: 2600, Q: 1.2, gain: 0.07, wet: 0.5 });
+  }
+
+  playClatter() {
+    const t = this._now();
+    if (t === null) return;
+    // Dropped steel bouncing: a few ticks, each quieter and closer together
+    let at = t;
+    let gap = 0.09;
+    for (let i = 0; i < 4; i++) {
+      const g = 0.07 * Math.pow(0.62, i);
+      this._ring(at, 2300 + Math.random() * 900, { ratios: [1, 2.32, 4.25], decay: 0.18, gain: g });
+      this._noise(at, 0.02, { type: 'highpass', freq: 3800, gain: g * 2, attack: 0.001 });
+      at += gap;
+      gap *= 0.7;
+    }
+  }
+
+  playCrown() {
+    const t = this._now();
+    if (t === null) return;
+    this._ring(t, 1180, { ratios: [1, 2.4, 3.9, 5.6], decay: 1.3, gain: 0.08 });
+    this._ring(t + 0.16, 1180, { ratios: [1, 2.4, 3.9], decay: 0.7, gain: 0.04 });
   }
 
   playCheck() {
-    this.playTone([[880, 0.5], [660, 0.4], [220, 0.6]], 0.26, 0.18, 0.1);
+    const t = this._now();
+    if (t === null) return;
+    // Low tolling bell: menace without a game-show beep
+    this._ring(t, 196, { ratios: [1, 2.0, 2.4, 3.0, 4.2], decay: 1.6, gain: 0.14 });
   }
 
   playReveal() {
-    this.playTone([[523, 0.45], [659, 0.45], [784, 0.55], [1046, 0.65]], 0.42, 0.2, 0.12);
+    const t = this._now();
+    if (t === null) return;
+    this._noise(t, 0.45, { type: 'bandpass', freq: 600, freqEnd: 4200, Q: 0.8, gain: 0.12, attack: 0.25, wet: 0.8 });
+    this._ring(t + 0.22, 880, { ratios: [1, 2.0, 3.01, 4.17], decay: 1.4, gain: 0.07 });
+    this._thump(t + 0.22, 120, 50, 0.3, 0.3);
+  }
+
+  playStep() {
+    const t = this._now();
+    if (t === null) return;
+    this._noise(t, 0.05, { type: 'lowpass', freq: 900, gain: 0.07, wet: 0.2 });
+  }
+
+  // Shield boss slamming into armour: wood-and-iron thud, a short dull clank
+  playBash() {
+    const t = this._now();
+    if (t === null) return;
+    this._thump(t, 170, 75, 0.14, 0.45);
+    this._noise(t, 0.1, { type: 'lowpass', freq: 1400, gain: 0.3, attack: 0.002 });
+    this._ring(t, 430, { ratios: [1, 2.3, 3.9], decay: 0.14, gain: 0.06 });
+  }
+
+  playHoof() {
+    const t = this._now();
+    if (t === null) return;
+    this._thump(t, 120, 55, 0.07, 0.22 + Math.random() * 0.08);
+    this._noise(t, 0.05, { type: 'bandpass', freq: 700, Q: 1.2, gain: 0.1, wet: 0.2 });
+  }
+
+  // Lance shaft exploding: a sharp crack followed by a burst of small splintering snaps
+  playSplinter() {
+    const t = this._now();
+    if (t === null) return;
+    this._noise(t, 0.05, { type: 'highpass', freq: 1800, gain: 0.5, attack: 0.001 });
+    this._ring(t, 330, { ratios: [1, 2.9, 5.1], decay: 0.09, gain: 0.08 });
+    for (let i = 0; i < 6; i++) {
+      const at = t + 0.02 + Math.random() * 0.16;
+      this._noise(at, 0.018, { type: 'bandpass', freq: 2200 + Math.random() * 2500, Q: 2, gain: 0.12 * Math.random() + 0.04 });
+    }
+  }
+
+  // Halberd into flagstone: sub boom, rock crunch, and grit raining down
+  playQuake() {
+    const t = this._now();
+    if (t === null) return;
+    this._thump(t, 70, 26, 0.7, 0.7);
+    this._noise(t, 0.5, { type: 'lowpass', freq: 320, gain: 0.45, attack: 0.004 });
+    this._noise(t, 0.12, { type: 'bandpass', freq: 950, Q: 0.8, gain: 0.3, attack: 0.002 });
+    for (let i = 0; i < 5; i++) {
+      this._noise(t + 0.12 + Math.random() * 0.35, 0.025, { type: 'bandpass', freq: 3000 + Math.random() * 2000, Q: 3, gain: 0.05 });
+    }
+  }
+
+  // Sacred strike: a thunderclap crack that blooms into a resonant, bell-like chord
+  playSmite() {
+    const t = this._now();
+    if (t === null) return;
+    this._noise(t, 0.04, { type: 'highpass', freq: 2500, gain: 0.35, attack: 0.001, wet: 0.8 });
+    this._noise(t, 0.6, { type: 'bandpass', freq: 3200, freqEnd: 500, Q: 0.7, gain: 0.14, attack: 0.01, wet: 1 });
+    this._ring(t, 262, { ratios: [1, 1.5, 2.0, 3.0, 4.0], decay: 2.0, gain: 0.09 });
+    this._thump(t, 140, 45, 0.4, 0.4);
+  }
+
+  // The King's executioner blow: the deepest hit of all, with a long armour rattle
+  playExecute() {
+    const t = this._now();
+    if (t === null) return;
+    this._thump(t, 90, 30, 0.6, 0.6);
+    this._noise(t, 0.35, { type: 'lowpass', freq: 600, gain: 0.35, attack: 0.003 });
+    this._ring(t + 0.03, 520, { ratios: [1, 2.76, 5.4], decay: 0.5, gain: 0.06 });
+  }
+
+  // Duel stages emitted by the DuelDirector
+  playStage(stage) {
+    switch (stage) {
+      case 'step': this.playStep(); break;
+      case 'hoof': this.playHoof(); break;
+      case 'bash': this.playBash(); break;
+      case 'splinter': this.playSplinter(); break;
+      case 'quake': this.playQuake(); break;
+      case 'smite': this.playSmite(); break;
+      case 'execute': this.playExecute(); break;
+      case 'whoosh': this.playWhoosh(); break;
+      case 'parry': this.playParry(); break;
+      case 'hit': this.playHit(false); break;
+      case 'royal-hit': this.playHit(true); break;
+      case 'fall': this.playFall(); break;
+      case 'clatter': this.playClatter(); break;
+      case 'crown': this.playCrown(); break;
+      default: break;
+    }
   }
 }
 
 const THEMES = [
-  { id: 'battleground', className: 'theme-battleground', label: 'Arena: Stone' },
-  { id: 'ocean', className: 'theme-ocean', label: 'Arena: Ocean' },
-  { id: 'wood', className: 'theme-wood', label: 'Arena: Wood' },
-  { id: 'forest', className: 'theme-forest', label: 'Arena: Forest' },
+  { id: 'battleground', className: 'theme-battleground', label: 'Board: Marble' },
+  { id: 'ocean', className: 'theme-ocean', label: 'Board: Lapis' },
+  { id: 'wood', className: 'theme-wood', label: 'Board: Rosso' },
+  { id: 'forest', className: 'theme-forest', label: 'Board: Verde' },
 ];
 
 const PIECE_THEMES = [
@@ -196,8 +425,11 @@ class HiddenQueen3DApp {
       btnPromptAutoHq: $('btnPromptAutoHq'),
     };
 
+    this.els.movesPanel = $('movesPanel');
+    this.els.btnToggleMoves = $('btnToggleMoves');
     if (window.innerWidth <= 960) {
       this.els.commandPanel.classList.add('collapsed-mobile');
+      if (this.els.movesPanel) this.els.movesPanel.classList.add('collapsed-mobile');
     }
 
     $('btnNewDesktop').onclick = () => this.startNewGame();
@@ -248,10 +480,7 @@ class HiddenQueen3DApp {
       }
     });
 
-    this.els.btnToggleDrawer.onclick = () => {
-      const collapsed = this.els.commandPanel.classList.toggle('collapsed-mobile');
-      this.els.btnToggleDrawer.innerHTML = collapsed ? 'More &#9662;' : 'Less &#9652;';
-    };
+    this.initPanelToggles();
 
     document.querySelectorAll('.promo-choice').forEach((btn) => {
       btn.onclick = () => {
@@ -262,6 +491,43 @@ class HiddenQueen3DApp {
         if (move) this.submitMove(move.from_sq, move.to_sq, choice);
       };
     });
+  }
+
+  initPanelToggles() {
+    const panels = [
+      { panel: this.els.commandPanel, btn: this.els.btnToggleDrawer },
+      { panel: this.els.movesPanel, btn: this.els.btnToggleMoves },
+    ].filter((p) => p.panel && p.btn);
+    // Phones show panels as drawers that share one slot, so opening one closes the other
+    const drawerQuery = window.matchMedia('(max-width: 760px), (max-height: 500px) and (orientation: landscape)');
+    const sync = () => {
+      for (const { panel, btn } of panels) {
+        const open = !panel.classList.contains('collapsed-mobile');
+        btn.setAttribute('aria-expanded', String(open));
+        btn.classList.toggle('is-active', open);
+      }
+    };
+    const setOpen = (panel, open) => {
+      if (open && drawerQuery.matches) {
+        for (const other of panels) if (other.panel !== panel) other.panel.classList.add('collapsed-mobile');
+      }
+      panel.classList.toggle('collapsed-mobile', !open);
+      sync();
+    };
+
+    for (const { panel, btn } of panels) {
+      btn.onclick = () => setOpen(panel, panel.classList.contains('collapsed-mobile'));
+    }
+    document.querySelectorAll('[data-close-panel]').forEach((closeBtn) => {
+      const panel = document.getElementById(closeBtn.dataset.closePanel);
+      if (panel) closeBtn.onclick = () => setOpen(panel, false);
+    });
+    window.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || !drawerQuery.matches) return;
+      for (const { panel } of panels) panel.classList.add('collapsed-mobile');
+      sync();
+    });
+    sync();
   }
 
   async api(path, body) {
@@ -356,10 +622,14 @@ class HiddenQueen3DApp {
         to_sq: toSq,
         promotion_choice: promotionChoice,
       });
+      // Let the engine think while the player's move plays out, so the reply follows without a pause
+      const aiTurn = data.state === 'PLAYING' && data.game_mode === 'ai' && data.turn === 'black';
+      const aiReply = aiTurn ? this.api('/api/game/ai-move', { session_id: this.sessionId }) : null;
+      if (aiReply) aiReply.catch(() => {});
       await this.presentMoveTransition(data);
 
-      if (this.game.state === 'PLAYING' && this.game.game_mode === 'ai' && this.game.turn === 'black') {
-        await this.triggerAIMove();
+      if (aiReply) {
+        await this.triggerAIMove(aiReply);
       }
     } finally {
       this.isBusy = false;
@@ -368,10 +638,10 @@ class HiddenQueen3DApp {
     }
   }
 
-  async triggerAIMove() {
+  async triggerAIMove(pending = null) {
     this.els.topThinking.classList.remove('hidden');
     try {
-      const data = await this.api('/api/game/ai-move', { session_id: this.sessionId });
+      const data = await (pending || this.api('/api/game/ai-move', { session_id: this.sessionId }));
       this.els.topThinking.classList.add('hidden');
       await this.presentMoveTransition(data);
     } catch (e) {
@@ -401,10 +671,7 @@ class HiddenQueen3DApp {
       this.arena.startMoveAnimation(
         ev,
         data.grid,
-        (stage) => {
-          if (stage === 'clash1' || stage === 'clash2') this.audio.playParry();
-          else this.audio.playClash();
-        },
+        (stage) => this.audio.playStage(stage),
         () => {
           if (ev.reveals_hidden_queen) this.audio.playReveal();
           if (ev.is_check) this.audio.playCheck();

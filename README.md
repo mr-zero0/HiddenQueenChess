@@ -18,7 +18,11 @@ In **Hidden Queen Chess**, each player secretly designates one of their 8 pawns 
    - Standard pawn pushes, captures, and en passant moves keep your Hidden Queen disguised as a pawn.
 3. **The Ambush Reveal**:
    - Executing any non-pawn Queen move (sliding horizontally, vertically, diagonally, or backwards) shatters the disguise, morphing the pawn into a Warrior Queen mid-action.
-4. **Complete FIDE Chess Rules**:
+4. **Royal Ambush (no information leaks)**:
+   - Until it is revealed, a Hidden Queen only attacks like the pawn it appears to be when the game decides check and which King moves are legal. Otherwise the opponent could unmask it simply by noticing which King moves are forbidden.
+   - So a King can unknowingly step onto, or stay on, a Hidden Queen's secret line. If the Hidden Queen then reveals itself by capturing that King, the game ends immediately: **Royal Ambush, the ambusher wins.**
+   - A revealed Hidden Queen moving two squares straight ahead is a queen move: it creates no en passant target and does not reset the 50-move clock.
+5. **Complete FIDE Chess Rules**:
    - Kingside and queenside castling with full rights tracking and rook-capture revocation.
    - En passant captures.
    - Interactive pawn promotion choice (Queen, Rook, Bishop, Knight; revealed/unrevealed Hidden Queens promote only to Queen).
@@ -29,19 +33,52 @@ In **Hidden Queen Chess**, each player secretly designates one of their 8 pawns 
 ## ✨ Key Features
 
 ### 3D Warrior Arena & Responsive Web App (`web_app.py` + `web/`)
+- **Full-Screen Immersive 3D**: The 3D scene fills the whole screen. Floating dark-glass panels show the player cards and clocks, a status banner, a collapsible settings panel, the battle log and a bottom control dock. The 2D Tactical Map is optional. On phones the panels become bottom sheets; on landscape phones the dock becomes a side rail.
+- **Castle Throne Hall** ([web/environment.js](web/environment.js)):
+  - The board sits on a stepped stone dais in a vaulted hall: flagstones, pointed-arch arcades, columns and timber beams.
+  - Torches flicker, crimson banners sway, and moonlit leaded windows cast light shafts full of drifting dust.
+  - A carpet runner leads to a gilded throne.
+  - The marble and gold reflect the hall itself.
+  - The hall dims during duels so the fight stands out.
+- **Sculpted Marble Staunton Pieces** ([web/pieces.js](web/pieces.js)):
+  - Tournament-profile pieces turned on a lathe in polished, clear-coated marble with gold accents: a crenellated rook, a mitred bishop, a coronet queen, a cross-crowned king and a carved horse-head knight.
+  - Your Hidden Queen pawn shows a gold collar band and a floating halo.
+  - Quiet moves lift, carry and set the piece down like a hand would. Knights vault.
+  - Captures still become warrior duels.
+- **Polished Marble Board**:
+  - Every square is cut from a different part of the slab, set in a brass inlay grid.
+  - A bevelled veined frame carries gold-leaf a–h / 1–8 lettering and corner rosettes.
+  - Board styles: Marble, Lapis, Rosso, Verde.
+- **Procedural PBR Materials** ([web/materials.js](web/materials.js)): Marble, brushed gold, flagstone, wall stone and velvet are generated in code, with colour, normal and roughness maps. No downloads are needed. To use photographed CC0 textures (e.g. from Poly Haven or ambientCG), drop them into `web/textures/` and list them in `web/textures/manifest.json`, for example `{ "whiteMarble": { "map": "marble/color.jpg", "normalMap": "marble/normal.jpg", "roughnessMap": "marble/rough.jpg" } }`. Material keys: `whiteMarble`, `blackMarble`, `frameMarble`, `gold`, `floorStone`, `wallStone`, `bannerFabric`. Reload after adding them.
 - **3D Armored Warrior Standees**: Photographic medieval warrior art combined with volumetric 3D cuirasses, articulated shoulder-pivoted weapon & shield arms, detailed weaponry (swords/greatswords, halberds, pennant lances, runed staves, kite shields), and animated flowing cloth capes.
-- **Hyper-Realistic Avatar Combat & Isolated Duel Focus**:
-  - During captures and en passant duels, non-combatant pieces fade cleanly out while a theatrical duel spotlight (`duelSpot`) isolates only the two fighters on the shadowed arena.
-  - Multi-beat melee choreography with 3/4 chest-to-chest facing stances, crossed blade locks, shield deflections, stone dust clouds, slow-motion time-dilation, disarmed spinning weapons/shields, and ash collapse.
-  - **Checkmate Royal Final Duel**: Checkmate triggers a final showdown directly against the doomed enemy King—knocking loose the golden Crown, sword, and shield in `0.20x` slow-motion.
-- **Event-Distinct Camera Director**: Distinct camera motions for quiet pawn strides, knight leaps, diagonal bishop orbits, heavy rook dollies, royal queen cranes, castling panoramas, en passant flank tracking, orbiting capture duels, and check whip-pans onto the threatened King.
+- **Fast, Physically Based Duels** ([web/combat.js](web/combat.js)):
+  - Each capture plays out in roughly 1.5 to 2.5 seconds of real time. Short hit-stops (about 0.1 s) and brief speed ramps replace long slow-motion stretches.
+  - Every piece has its own move set, impact effects and sound:
+
+    | Attacker | Choreography | Signature effect |
+    |---|---|---|
+    | Pawn | Shield bash, then a thrust through the gap | Shield-thud shove, hot steel sparks |
+    | Knight | Full-gallop lance charge | Hoof dust, motion blur, lance splinters, skid gouges |
+    | Bishop | Staff raised high and brought down | Sacred light burst, expanding light rings, floating motes, scorched ring |
+    | Rook | Wind-up and overhead halberd chop | Cracked flagstone, flying stone chips, dust plume, sub-bass boom |
+    | Queen | Three-cut flurry (two blocked, the third lands) | Gold sparks, gilded blade trails, motion blur |
+    | King | Executioner's two-handed blow | Gold sparks, cracked floor, radial dust ring, deep impact |
+    | Hidden Queen | Feint, block, then riposte as she transforms | Ember burst and shockwave on reveal, gold sparks |
+
+  - Cinematic look during duels: a volumetric light shaft with drifting dust motes, film grain, a filmic colour grade, a lens vignette, and chromatic aberration that flares on hard impacts.
+  - Spring-damped body lean. The defeated fighter topples as a rigid inverted pendulum (θ'' = 3g/2L·sinθ), slides along the floor and lands with a camera jolt.
+  - Motion-blurred hot-metal sparks that cool from white to orange and bounce. Soft billowing dust sprites, blade-swipe streaks, contact flashes, and weapons and crowns that tumble with gravity, spin and floor bounces.
+  - Profile camera shots, handheld sway, a recoil kick and an FOV punch on impact, and smooth trauma-based shake. Bloom post-processing runs only during duels.
+  - Synthesised foley: steel rings with inharmonic blade partials, swing whooshes, body impacts, armour clatter and a stone-hall reverb.
+  - **Checkmate Royal Final Duel**: Checkmate chains straight from any blocker into a final duel against the enemy King, which knocks the crown loose.
+- **Event-Distinct Camera Director**: Distinct camera motions for quiet pawn strides, knight leaps, diagonal bishop orbits, heavy rook dollies, royal queen cranes, castling panoramas, profile-shot capture duels, and check whip-pans onto the threatened King.
 - **Drag-and-Play + Click-and-Play**: Drag pieces smoothly across both the **3D Arena** and the **2D Tactical Map** (mouse and touch) or click squares normally.
 - **Move History Arrow Navigation**: Step backward and forward through every ply via `◀` / `▶` buttons, **Live** jump button, clickable SAN log entries, or keyboard shortcuts (`ArrowLeft`, `ArrowRight`, `Home`, `End`).
 - **Match Controls & Themes**:
-  - **Arena Themes**: Stone, Ocean, Wood, Forest.
-  - **Piece Armor Themes**: Royal, Empire, Jade, Frost.
+  - **Board Themes**: Marble, Lapis, Rosso, Verde.
+  - **Piece Themes**: Royal (white/black marble, gold), Empire (ivory/amethyst), Jade (jade/cinnabar), Frost (ice/black, silver). The duel warriors use matching armour colours.
   - **Match Tools**: Resign Battle, Offer Draw (evaluated via engine score in PvAI; accept/decline prompt in 2-Player), Undo Move, Flip Board, View Toggle (`3D Battle` / `Top-Down`), Chess Clocks, and procedural Web Audio SFX.
-- **Serverless-Safe Sessions**: Compressed, HMAC-signed `session_token` synced automatically via `X-Session-Token` for seamless cold-start recovery on Vercel Functions.
+- **Serverless-Safe Sessions**: An encrypted and HMAC-authenticated `session_token`, synced automatically via `X-Session-Token`, restores games after Vercel cold starts. The token never exposes either side's Hidden Queen, and in AI mode the AI side's legal moves are never sent to the browser.
 
 ### Classic Desktop Pygame App & Chess Engine (`main.py`, `chess_engine/`, `chess_gui/`)
 - **Stockfish 19 Integration (3 Difficulty Levels)**: Easy (Skill 1), Medium (Skill 8), Hard (Skill 20), with automatic Python Minimax + Hidden Queen stealth/reveal heuristics fallback when running without a local Stockfish binary (such as Linux serverless containers).
@@ -68,6 +105,8 @@ python -m uvicorn web_app:app --host 127.0.0.1 --port 8000
 
 Open `http://127.0.0.1:8000` in any desktop, tablet, or mobile browser.
 
+> **`SESSION_SECRET`**: Set this to a long random value in production (Vercel → Project → Settings → Environment Variables). Without it, the server generates a random key at startup and logs a warning. Games still work, but sessions can't be recovered across serverless cold starts or instances.
+
 ### 2. Run Desktop Pygame Edition
 
 ```bash
@@ -80,7 +119,9 @@ python main.py
 pytest -v
 ```
 
-Includes **25 tests** across [test_chess.py](test_chess.py) (17 engine, variant, and AI tests) and [test_web_api.py](test_web_api.py) (8 FastAPI, asset/icon, timeline, check/checkmate event, resign/draw, and serverless cold-start session recovery tests).
+Includes **37 tests**:
+- [test_chess.py](test_chess.py): 24 engine, variant, Royal Ambush and AI tests.
+- [test_web_api.py](test_web_api.py): 13 FastAPI tests covering assets and icons, the timeline, check and checkmate events, resign and draw, cold-start recovery, token secrecy and tampering, and AI-mode move privacy.
 
 ### 4. Deploy to Vercel
 
@@ -102,18 +143,23 @@ HiddenQueenChess/
 ├── requirements.txt             # Production web dependencies (FastAPI, Uvicorn, Pydantic, Stockfish)
 ├── requirements-dev.txt         # Local dev/desktop dependencies (+ pygame-ce, pytest)
 ├── .vercelignore                # Excludes desktop/dev files from Vercel bundle
-├── test_chess.py                # Chess engine, Hidden Queen & AI unit tests (17 tests)
-├── test_web_api.py              # Web API, assets, timeline & cold-start tests (8 tests)
+├── test_chess.py                # Chess engine, Hidden Queen & AI unit tests (24 tests)
+├── test_web_api.py              # Web API, assets, timeline, cold-start & token secrecy tests (13 tests)
 ├── web/                         # Responsive 3D Warrior Web UI
 │   ├── index.html               # Layout, HQ prompt overlay, draw/promo/gameover modals & meta
 │   ├── styles.css               # Responsive desktop/tablet/mobile styles & themes
 │   ├── app.js                   # App controller, drag & click play, arrow history & audio
-│   ├── scene3d.js               # Three.js 3D arena, combat choreography, cameras & piece themes
+│   ├── scene3d.js               # Three.js scene: marble board, cameras, move animation & duel staging
+│   ├── combat.js                # Duel director, physics, sparks/dust/slash FX & camera feel
+│   ├── pieces.js                # Sculpted Staunton marble & gold chess pieces
+│   ├── environment.js           # Castle throne hall: architecture, torches, banners, god rays
+│   ├── materials.js             # Procedural PBR marble/gold/stone/velvet + photo-texture drop-in
+│   ├── textures/                # Optional CC0 photo textures + manifest.json (empty by default)
 │   ├── brand-logo.svg           # Vector crest logo
 │   ├── favicon.svg              # Vector browser icon
 │   ├── favicon.ico              # Multi-platform favicon
 │   ├── apple-touch-icon.png     # 180x180 touch/share icon
-│   └── vendor/                  # Vendored Three.js ES module & OrbitControls
+│   └── vendor/                  # Vendored Three.js ES module, OrbitControls & bloom post-processing
 ├── assets/
 │   └── images/                  # 2D piece icons & warrior standee art
 ├── chess_engine/                # Pure Python chess engine & AI

@@ -1035,7 +1035,7 @@ export const CinematicShader = {
         );
       }
       if (uMotionBlur > 0.005) {
-        vec2 mStep = uBlurDir * uMotionBlur * 0.018;
+        vec2 mStep = uBlurDir * uMotionBlur * 0.008;
         vec3 mAcc = col * 0.28;
         mAcc += (texture2D(tDiffuse, clamp(vUv + mStep * 0.35, 0.0, 1.0)).rgb
                + texture2D(tDiffuse, clamp(vUv - mStep * 0.35, 0.0, 1.0)).rgb) * 0.18;

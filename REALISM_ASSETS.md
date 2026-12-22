@@ -1,8 +1,8 @@
 # Realism Assets & Status
 
-All three realism upgrades are now **installed, wired, and active**:
+All realism code and photo/audio assets are **installed, wired, and active**:
 - **Section 1**: 21 CC0 photo-scanned PBR textures + 2K castle EXR (`web/textures/`, 21.7 MB).
-- **Section 2**: 5 KayKit CC0 rigged & animated medieval `.glb` warrior models (76 animations each, `web/models/`, 17.2 MB) mapped cleanly to all 6 chess pieces with per-piece weapon/shield loadouts.
+- **Section 2**: Stylized low-poly KayKit models were removed because they looked less realistic than the built-in articulated marble statue warriors. The `GLTFLoader` + `SkeletonUtils` + `AnimationMixer` loader remains wired in `web/warriors.js` (`web/models/manifest.json` is `{}`) if you later add **realistic** rigged medieval `.glb` characters (e.g. from Mixamo or Sketchfab).
 - **Section 3**: 81 real recorded Kenney CC0 `.ogg` sound effects (`web/audio/`, 0.74 MB) mapped to distinct per-piece moves, castling, clashes, hits, cracks, shatters, footsteps, hooves, bell tolls, and reveals.
 
 ## Current Status
@@ -11,10 +11,11 @@ All three realism upgrades are now **installed, wired, and active**:
 |---|---|---|
 | Photo-scanned PBR textures (7 materials, 20 JPGs) | **Installed & Active** | `web/textures/` + `web/textures/manifest.json` |
 | Castle lighting environment (`IndoorEnvironmentHDRI008`, 2K EXR) | **Installed & Active** | `web/textures/env/castle.exr` |
-| Rigged & animated medieval warrior glTF models (KayKit CC0, 76 clips) | **Installed & Active** | `web/models/` + `web/models/manifest.json` |
+| Articulated marble statue warriors (two-bone IK, mounted knight, weapon drops) | **Active** | `web/warriors.js`, `web/warriorduel.js` |
+| Realistic rigged glTF warrior loader (`GLTFLoader` r170 + `AnimationMixer`) | **Ready (no realistic `.glb` installed)** | `web/warriors.js`, `web/models/manifest.json` |
 | Real recorded SFX (Kenney Impact & RPG Audio, CC0, 81 `.ogg` files) | **Installed & Active** | `web/audio/` + `web/audio/manifest.json` |
 | Layered window light shafts & hall ambient occlusion (quality-gated) | **Implemented** | `web/environment.js`, `web/scene3d.js` |
-| Weapon-swing motion blur & killing-blow slow-mo camera push-in | **Implemented** | `web/combat.js`, `web/marbleduel.js`, `web/warriorduel.js` |
+| Subtle weapon-swing motion blur & killing-blow slow-mo camera push-in | **Implemented** | `web/combat.js`, `web/marbleduel.js`, `web/warriorduel.js` |
 | Distinct per-piece audio & Hidden Queen reveal profiles | **Implemented** | `web/app.js`, `web/marbleduel.js` |
 
 Everything below is free and **CC0** (public domain: no licence, no credit needed) unless noted otherwise.

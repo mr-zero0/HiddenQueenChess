@@ -57,7 +57,7 @@ In **Hidden Queen Chess**, each player secretly designates one of their 8 pawns 
   - Attacks trade parries with sparks and steel rings before a slow-motion finishing blow with a synchronized camera push-in sends cracks racing across the stone, shatters the victim into physics-driven 3D marble fragments, and drops loose weapons and shields that bounce and clatter across the board.
   - Depth of field, directional motion blur on fast weapon swings, volumetric light shafts, film grain, filmic colour grade, lens vignette, impact chromatic aberration, and bloom post-processing run during duels.
   - Real recorded CC0 sound effects (81 Kenney Impact & RPG Audio `.ogg` files in `web/audio/`) routed through the stone-hall reverb, with distinct per-piece synthesized Web Audio foley fallbacks for moves, castling, clashes, impacts, cracks, shatters, rubble, and Hidden Queen reveals.
-  - Rigged & animated KayKit CC0 medieval warrior `.glb` models (76 animation clips each, in `web/models/`) with per-piece weapon/shield loadouts, marble/gold/steel statue shading, `SkeletonUtils` cloning, and `AnimationMixer` playback (built-in procedural two-bone IK statue warriors remain as fallback).
+  - Articulated marble statue warriors with two-bone IK (including mounted knight, flowing cloaks, exact weapon-to-shield contact points, and loose tumbling weapons/shields), plus optional realistic rigged glTF model drop-in via `web/models/manifest.json`.
   - **Checkmate Royal Final Duel**: Checkmate chains straight from any blocker into a final duel against the enemy King.
   - Background shader/reflection pre-warming eliminates first-capture hitches.
 - **Event-Distinct Camera Director**: Distinct camera motions for quiet pawn strides, knight leaps, diagonal bishop orbits, heavy rook dollies, royal queen cranes, castling panoramas, profile-shot capture duels, and check whip-pans onto the threatened King.
@@ -151,7 +151,7 @@ HiddenQueenChess/
 │   ├── environment.js           # Castle throne hall: architecture, torches, banners, god rays & AO
 │   ├── materials.js             # Procedural PBR marble/gold/stone/velvet + photo-texture drop-in
 │   ├── textures/                # Installed CC0 PBR textures, env/castle.exr & manifest.json (21.7 MB)
-│   ├── models/                  # Installed KayKit CC0 rigged warrior .glb models + manifest.json (17.2 MB)
+│   ├── models/                  # Optional realistic rigged warrior .glb models + manifest.json (empty by default)
 │   ├── audio/                   # Installed Kenney CC0 recorded .ogg SFX + manifest.json (0.74 MB)
 │   ├── brand-logo.svg           # Vector crest logo
 │   ├── favicon.svg              # Vector browser icon

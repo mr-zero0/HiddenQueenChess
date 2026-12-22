@@ -815,13 +815,14 @@ function buildHorse(mats, root) {
 }
 
 const gltfTemplates = new Map();
+const gltfFileCache = new Map();
 let gltfLoadPromise = null;
 let cloneSkinnedFn = null;
 
 /**
  * Loads optional sculpted glTF warrior models listed in /static/models/manifest.json.
  * Manifest format:
- *   { "pawn": { "file": "pawn.glb", "scale": 1.0, "yaw": 0, "keepMaterials": false }, ... }
+ *   { "pawn": { "file": "pawn.glb", "scale": 1.0, "yaw": 0, "keepMaterials": false, "attackClip": "..." }, ... }
  * Missing or empty manifests silently keep the built-in procedural IK statue warriors.
  */
 export function loadWarriorModels() {
@@ -843,18 +844,37 @@ export function loadWarriorModels() {
     ]);
     cloneSkinnedFn = clone;
     const loader = new GLTFLoader();
+    const loadFile = (file) => {
+      if (!gltfFileCache.has(file)) gltfFileCache.set(file, loader.loadAsync(`/static/models/${file}`));
+      return gltfFileCache.get(file);
+    };
     let loaded = 0;
     await Promise.all(entries.map(async ([type, spec]) => {
       try {
-        const gltf = await loader.loadAsync(`/static/models/${spec.file}`);
-        const root = gltf.scene;
+        const gltf = await loadFile(spec.file);
+        const root = cloneSkinnedFn ? cloneSkinnedFn(gltf.scene) : gltf.scene.clone(true);
+        const hidden = new Set(Array.isArray(spec.hide) ? spec.hide : []);
+        if (hidden.size) {
+          root.traverse((o) => {
+            if (hidden.has(o.name)) o.visible = false;
+          });
+        }
         root.updateMatrixWorld(true);
-        const box = new THREE.Box3().setFromObject(root);
+        const isShown = (obj) => {
+          for (let cur = obj; cur; cur = cur.parent) {
+            if (!cur.visible) return false;
+          }
+          return true;
+        };
+        const box = new THREE.Box3();
+        root.traverse((o) => {
+          if (o.isMesh && isShown(o)) box.expandByObject(o);
+        });
+        if (box.isEmpty()) box.setFromObject(root);
         const size = box.getSize(new THREE.Vector3());
         const center = box.getCenter(new THREE.Vector3());
-        const targetH = KITS[type].mounted ? 1.04 : 0.98 * KITS[type].scale;
-        const autoScale = size.y > 1e-4 ? targetH / size.y : 1;
-        const finalScale = autoScale * (Number(spec.scale) || 1);
+        const targetH = (KITS[type].mounted ? 1.04 : 0.98 * KITS[type].scale) * (Number(spec.scale) || 1);
+        const finalScale = size.y > 1e-4 ? targetH / size.y : 1;
         root.scale.setScalar(finalScale);
         root.position.set(-center.x * finalScale, -box.min.y * finalScale, -center.z * finalScale);
         if (spec.yaw) root.rotation.y = Number(spec.yaw);
@@ -862,6 +882,7 @@ export function loadWarriorModels() {
           scene: root,
           clips: gltf.animations || [],
           keepMaterials: Boolean(spec.keepMaterials),
+          attackClip: typeof spec.attackClip === 'string' ? spec.attackClip : null,
           height: targetH,
         });
         loaded += 1;
@@ -875,12 +896,12 @@ export function loadWarriorModels() {
 }
 
 const CLIP_MATCHERS = {
-  idle: /idle|stand|guard|breathe/i,
-  walk: /walk|run|march|gallop|charge|move/i,
-  attack: /attack|slash|swing|thrust|strike|stab|chop|hit/i,
-  block: /block|parry|defend|shield/i,
-  recoil: /recoil|hurt|damage|stagger|knock/i,
-  death: /death|die|fall|collapse/i,
+  idle: /^idle$|idle|stand|guard|breathe/i,
+  walk: /^walking_a$|^running_a$|walk|run|march|gallop|charge/i,
+  attack: /1h_melee_attack_chop|2h_melee_attack_slice|melee_attack|attack|slash|swing|thrust|strike/i,
+  block: /^block$|^blocking$|block|parry|defend/i,
+  recoil: /^hit_a$|^block_hit$|recoil|hurt|damage|stagger/i,
+  death: /^death_a$|death|die|collapse/i,
 };
 
 function createGltfWarrior(type, color, lib, tpl) {
@@ -895,7 +916,11 @@ function createGltfWarrior(type, color, lib, tpl) {
     if (tpl.keepMaterials) {
       if (o.material?.clone) o.material = o.material.clone();
     } else {
-      o.material = mats.body;
+      // Sculpted marble look matching each army (white/black marble + active piece theme)
+      const label = `${o.name || ''} ${o.parent?.name || ''}`;
+      const isSteel = /sword|knife|axe|blade/i.test(label);
+      const isAccent = /crown|helm|hat|staff|shield|gold|trim/i.test(label);
+      o.material = isSteel ? mats.steel : isAccent ? mats.gold : mats.body;
     }
   });
   group.add(model);
@@ -908,7 +933,11 @@ function createGltfWarrior(type, color, lib, tpl) {
   if (tpl.clips.length) {
     mixer = new THREE.AnimationMixer(model);
     for (const [key, rx] of Object.entries(CLIP_MATCHERS)) {
-      const clip = tpl.clips.find((c) => rx.test(c.name));
+      let clip = null;
+      if (key === 'attack' && tpl.attackClip) {
+        clip = tpl.clips.find((c) => c.name === tpl.attackClip) || null;
+      }
+      if (!clip) clip = tpl.clips.find((c) => rx.test(c.name));
       if (clip) actions[key] = mixer.clipAction(clip);
     }
     if (actions.idle) {

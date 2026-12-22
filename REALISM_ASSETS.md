@@ -1,9 +1,9 @@
 # Realism Assets & Status
 
-All free **CC0** photo-scanned PBR textures and the castle lighting environment (`env/castle.exr`)
-are now **installed and active** in `web/textures/`. The loaders for optional sculpted glTF
-warrior models and real recorded sound effects are also wired up and ready whenever you drop
-assets into `web/models/` or `web/audio/`.
+All three realism upgrades are now **installed, wired, and active**:
+- **Section 1**: 21 CC0 photo-scanned PBR textures + 2K castle EXR (`web/textures/`, 21.7 MB).
+- **Section 2**: 5 KayKit CC0 rigged & animated medieval `.glb` warrior models (76 animations each, `web/models/`, 17.2 MB) mapped cleanly to all 6 chess pieces with per-piece weapon/shield loadouts.
+- **Section 3**: 81 real recorded Kenney CC0 `.ogg` sound effects (`web/audio/`, 0.74 MB) mapped to distinct per-piece moves, castling, clashes, hits, cracks, shatters, footsteps, hooves, bell tolls, and reveals.
 
 ## Current Status
 
@@ -11,11 +11,11 @@ assets into `web/models/` or `web/audio/`.
 |---|---|---|
 | Photo-scanned PBR textures (7 materials, 20 JPGs) | **Installed & Active** | `web/textures/` + `web/textures/manifest.json` |
 | Castle lighting environment (`IndoorEnvironmentHDRI008`, 2K EXR) | **Installed & Active** | `web/textures/env/castle.exr` |
+| Rigged & animated medieval warrior glTF models (KayKit CC0, 76 clips) | **Installed & Active** | `web/models/` + `web/models/manifest.json` |
+| Real recorded SFX (Kenney Impact & RPG Audio, CC0, 81 `.ogg` files) | **Installed & Active** | `web/audio/` + `web/audio/manifest.json` |
 | Layered window light shafts & hall ambient occlusion (quality-gated) | **Implemented** | `web/environment.js`, `web/scene3d.js` |
 | Weapon-swing motion blur & killing-blow slow-mo camera push-in | **Implemented** | `web/combat.js`, `web/marbleduel.js`, `web/warriorduel.js` |
 | Distinct per-piece audio & Hidden Queen reveal profiles | **Implemented** | `web/app.js`, `web/marbleduel.js` |
-| Sculpted warrior glTF model loader (`GLTFLoader` r170) | **Ready (no `.glb` installed)** | `web/warriors.js`, `web/models/manifest.json` |
-| Recorded SFX & stone-hall reverb IR loader | **Ready (no audio installed)** | `web/app.js`, `web/audio/manifest.json` |
 
 Everything below is free and **CC0** (public domain: no licence, no credit needed) unless noted otherwise.
 

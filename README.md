@@ -49,12 +49,13 @@ In **Hidden Queen Chess**, each player secretly designates one of their 8 pawns 
   - Every square is cut from a different part of the slab, set in a brass inlay grid.
   - A bevelled veined frame carries gold-leaf a–h / 1–8 lettering and corner rosettes.
   - Board styles: Marble, Lapis, Rosso, Verde.
-- **Procedural PBR Materials & Optional Photo Assets** ([web/materials.js](web/materials.js), [web/realism.js](web/realism.js)): Marble, brushed gold, flagstone, wall stone and velvet are generated in code, with colour, normal and roughness maps. No downloads are needed. To upgrade to real CC0 photo-scanned textures and an HDRI lighting environment, see [REALISM_ASSETS.md](REALISM_ASSETS.md) and run `python tools/install_realism_assets.py`.
-- **Polished Board Reflections & Contact Shadows** ([web/realism.js](web/realism.js)): A planar Fresnel-weighted `Reflector` mirrors pieces, statue warriors, debris and lights in the marble surface, paired with soft contact shadows under every piece and optional HDRI environment loading (`RGBELoader` / `EXRLoader`).
+- **Photo-Scanned PBR Materials & Castle HDRI** ([web/materials.js](web/materials.js), [web/realism.js](web/realism.js)): Real CC0 photo-scanned marble, brushed gold, flagstone, wall stone, banner fabric, and a 2K castle interior EXR lighting environment are installed in `web/textures/` (21 files, 21.7 MB) with procedural PBR fallbacks. See [REALISM_ASSETS.md](REALISM_ASSETS.md) for status, tuning, and optional upgrades.
+- **Hall Atmosphere (Quality-Gated)** ([web/environment.js](web/environment.js)): Layered volumetric window moonlight shafts (`hall-godray` + `hall-godray-halo`), moonlit dust motes, and analytic contact ambient occlusion (`hall-ao`) along walls, dais tiers, board plinth, throne steps, and column bases (active on higher performance levels).
+- **Polished Board Reflections & Contact Shadows** ([web/realism.js](web/realism.js)): A planar Fresnel-weighted `Reflector` mirrors pieces, statue warriors, debris and lights in the marble surface, paired with soft contact shadows under every piece and EXR/HDRI environment loading (`RGBELoader` / `EXRLoader`).
 - **3D Armored Statue Warriors & Capture Duels** ([web/warriors.js](web/warriors.js), [web/warriorduel.js](web/warriorduel.js), [web/marbleduel.js](web/marbleduel.js), [web/combat.js](web/combat.js)):
   - During captures and checkmates, marble pieces come alive as articulated statue warriors (footman pawn, mounted knight, war priest bishop, tower guard rook, sword maiden queen, and crowned king) solved with two-bone IK so hands stay on weapons/shields and feet stay planted.
-  - Attacks trade parries with sparks and steel rings before a slow-motion finishing blow sends cracks racing across the stone, shatters the victim into physics-driven 3D marble fragments, and drops loose weapons and shields that bounce and clatter across the board.
-  - Depth of field, volumetric light shafts, film grain, filmic colour grade, lens vignette, impact chromatic aberration, and bloom post-processing run during duels.
+  - Attacks trade parries with sparks and steel rings before a slow-motion finishing blow with a synchronized camera push-in sends cracks racing across the stone, shatters the victim into physics-driven 3D marble fragments, and drops loose weapons and shields that bounce and clatter across the board.
+  - Depth of field, directional motion blur on fast weapon swings, volumetric light shafts, film grain, filmic colour grade, lens vignette, impact chromatic aberration, and bloom post-processing run during duels.
   - Synthesised Web Audio foley with distinct profiles per piece (moves, castling, steel clashes, impacts, cracks, shatters, rubble, and Hidden Queen reveals), plus optional recorded SFX and hall IR support via `web/audio/manifest.json`.
   - Optional sculpted glTF warrior model drop-in via `web/models/manifest.json` (`GLTFLoader` vendored), with built-in procedural two-bone IK statue warriors as the default.
   - **Checkmate Royal Final Duel**: Checkmate chains straight from any blocker into a final duel against the enemy King.
@@ -133,28 +134,30 @@ HiddenQueenChess/
 ├── .vercelignore                # Excludes desktop/dev files from Vercel bundle
 ├── test_chess.py                # Chess engine, Hidden Queen & AI unit tests (24 tests)
 ├── test_web_api.py              # Web API, assets, timeline, cold-start & token secrecy tests (13 tests)
-├── REALISM_ASSETS.md            # Optional CC0 photo texture & HDRI download guide
+├── REALISM_ASSETS.md            # Realism status, installed PBR/EXR guide & optional model/SFX sources
 ├── tools/
 │   └── install_realism_assets.py # Installs downloaded CC0 textures/HDRI into web/textures/
 ├── web/                         # Responsive 3D Warrior Web UI
 │   ├── index.html               # Layout, HQ prompt overlay, draw/promo/gameover modals & meta
 │   ├── styles.css               # Responsive desktop/tablet/mobile styles & themes
-│   ├── app.js                   # App controller, drag & click play, arrow history & audio
+│   ├── app.js                   # App controller, drag/click play, per-piece audio & optional SFX/IR loader
 │   ├── scene3d.js               # Three.js scene: marble board, cameras, prewarm & duel staging
-│   ├── combat.js                # Duel VFX, sparks/dust/slash FX, DoF & cinematic shader
-│   ├── marbleduel.js            # Marble fracture overlay, shatter physics & duel base director
-│   ├── warriors.js              # Articulated marble statue warriors & two-bone IK rig
-│   ├── warriorduel.js           # Statue-warrior combat choreography & loose weapon physics
-│   ├── realism.js               # Planar board Reflector, contact shadows & HDRI loader
+│   ├── combat.js                # Duel VFX, sparks/dust/slash FX, DoF, motion blur & cinematic shader
+│   ├── marbleduel.js            # Marble fracture overlay, shatter physics, slow-mo push-in & base director
+│   ├── warriors.js              # Articulated marble statue warriors, two-bone IK & optional glTF loader
+│   ├── warriorduel.js           # Statue-warrior combat choreography, swing blur & loose weapon physics
+│   ├── realism.js               # Planar board Reflector, contact shadows & HDRI/EXR loader
 │   ├── pieces.js                # Sculpted Staunton marble & gold chess pieces
-│   ├── environment.js           # Castle throne hall: architecture, torches, banners, god rays
+│   ├── environment.js           # Castle throne hall: architecture, torches, banners, god rays & AO
 │   ├── materials.js             # Procedural PBR marble/gold/stone/velvet + photo-texture drop-in
-│   ├── textures/                # Optional CC0 photo textures + manifest.json (empty by default)
+│   ├── textures/                # Installed CC0 PBR textures, env/castle.exr & manifest.json (21.7 MB)
+│   ├── models/                  # Optional sculpted glTF warrior models + manifest.json
+│   ├── audio/                   # Optional recorded SFX / hall IR + manifest.json
 │   ├── brand-logo.svg           # Vector crest logo
 │   ├── favicon.svg              # Vector browser icon
 │   ├── favicon.ico              # Multi-platform favicon
 │   ├── apple-touch-icon.png     # 180x180 touch/share icon
-│   └── vendor/                  # Vendored Three.js, OrbitControls, Reflector, HDRI/EXR & post-FX
+│   └── vendor/                  # Vendored Three.js r170, OrbitControls, Reflector, GLTFLoader, EXR/RGBE & post-FX
 ├── assets/
 │   └── images/                  # 2D piece icons & warrior standee art
 ├── chess_engine/                # Pure Python chess engine & AI

@@ -1,15 +1,28 @@
-# Realism assets: what to download (blocker)
+# Realism Assets & Status
 
-The game is ready to use real photo-scanned textures and a real photographed lighting
-environment. It picks them up automatically once they are installed. They could not be
-downloaded from this laptop: the asset site (ambientCG) refuses automated downloads (HTTP 403),
-and Poly Haven blocks automated access entirely. Downloading them in a normal web browser works.
+All free **CC0** photo-scanned PBR textures and the castle lighting environment (`env/castle.exr`)
+are now **installed and active** in `web/textures/`. The loaders for optional sculpted glTF
+warrior models and real recorded sound effects are also wired up and ready whenever you drop
+assets into `web/models/` or `web/audio/`.
 
-Everything below is free and **CC0** (public domain: no licence, no credit needed).
+## Current Status
 
-## 1. Download these (in a browser)
+| Feature | Status | Location |
+|---|---|---|
+| Photo-scanned PBR textures (7 materials, 20 JPGs) | **Installed & Active** | `web/textures/` + `web/textures/manifest.json` |
+| Castle lighting environment (`IndoorEnvironmentHDRI008`, 2K EXR) | **Installed & Active** | `web/textures/env/castle.exr` |
+| Layered window light shafts & hall ambient occlusion (quality-gated) | **Implemented** | `web/environment.js`, `web/scene3d.js` |
+| Weapon-swing motion blur & killing-blow slow-mo camera push-in | **Implemented** | `web/combat.js`, `web/marbleduel.js`, `web/warriorduel.js` |
+| Distinct per-piece audio & Hidden Queen reveal profiles | **Implemented** | `web/app.js`, `web/marbleduel.js` |
+| Sculpted warrior glTF model loader (`GLTFLoader` r170) | **Ready (no `.glb` installed)** | `web/warriors.js`, `web/models/manifest.json` |
+| Recorded SFX & stone-hall reverb IR loader | **Ready (no audio installed)** | `web/app.js`, `web/audio/manifest.json` |
 
-Open each link, choose the format shown, and click download. Keep the `.zip` files as they are.
+Everything below is free and **CC0** (public domain: no licence, no credit needed) unless noted otherwise.
+
+## 1. Installed PBR textures & castle HDRI (re-download reference)
+
+These 8 sets (21 files, **21.7 MB** installed) are already populated in `web/textures/`. Keep this
+list for re-downloading or updating them later.
 
 | What it becomes | Asset page | Download option |
 |---|---|---|
@@ -22,7 +35,11 @@ Open each link, choose the format shown, and click download. Keep the `.zip` fil
 | Banners (red wool) | https://ambientcg.com/view?id=Fabric016 | **1K-JPG** |
 | Lighting photo: medieval castle tower interior | https://ambientcg.com/view?id=IndoorEnvironmentHDRI008 | **2K** |
 
-Total download: roughly 100 MB.
+One-line PowerShell re-download & install from the repo root:
+
+```powershell
+$d = Join-Path $env:TEMP "hqc_realism"; New-Item -ItemType Directory -Force -Path $d | Out-Null; @("Marble021_2K-JPG.zip","Marble016_2K-JPG.zip","Marble022_1K-JPG.zip","Metal048C_1K-JPG.zip","PavingStones131_2K-JPG.zip","Bricks099_2K-JPG.zip","Fabric016_1K-JPG.zip","IndoorEnvironmentHDRI008_2K.zip") | ForEach-Object { curl.exe -fSL "https://ambientcg.com/get?file=$_" -o (Join-Path $d $_) }; python tools/install_realism_assets.py $d; Remove-Item -Recurse -Force $d
+```
 
 ## 2. Install them
 

@@ -3,7 +3,7 @@
 All realism code and photo/audio assets are **installed, wired, and active**:
 - **Section 1**: 21 CC0 photo-scanned PBR textures + 2K castle EXR (`web/textures/`, 21.7 MB).
 - **Section 2**: Stylized low-poly KayKit models were removed because they looked less realistic than the built-in articulated marble statue warriors. The `GLTFLoader` + `SkeletonUtils` + `AnimationMixer` loader remains wired in `web/warriors.js` (`web/models/manifest.json` is `{}`) if you later add **realistic** rigged medieval `.glb` characters (e.g. from Mixamo or Sketchfab).
-- **Section 3**: 81 real recorded Kenney CC0 `.ogg` sound effects (`web/audio/`, 0.74 MB) mapped to distinct per-piece moves, castling, clashes, hits, cracks, shatters, footsteps, hooves, bell tolls, and reveals.
+- **Section 3**: 30 curated real recorded Kenney CC0 `.ogg` stone, footstep, steel clash, plate armor, and cloth sound effects (`web/audio/`) **layered** with warm physically-modeled marble/steel acoustics in a stone-hall reverb. Mismatched bell/pot/glass/knife clips were removed.
 
 ## Current Status
 
@@ -13,7 +13,7 @@ All realism code and photo/audio assets are **installed, wired, and active**:
 | Castle lighting environment (`IndoorEnvironmentHDRI008`, 2K EXR) | **Installed & Active** | `web/textures/env/castle.exr` |
 | Articulated marble statue warriors (two-bone IK, mounted knight, weapon drops) | **Active** | `web/warriors.js`, `web/warriorduel.js` |
 | Realistic rigged glTF warrior loader (`GLTFLoader` r170 + `AnimationMixer`) | **Ready (no realistic `.glb` installed)** | `web/warriors.js`, `web/models/manifest.json` |
-| Real recorded SFX (Kenney Impact & RPG Audio, CC0, 81 `.ogg` files) | **Installed & Active** | `web/audio/` + `web/audio/manifest.json` |
+| Curated real SFX (Kenney CC0, 30 `.ogg` files) layered with physical marble/steel synth | **Installed & Active** | `web/audio/` + `web/audio/manifest.json` |
 | Layered window light shafts & hall ambient occlusion (quality-gated) | **Implemented** | `web/environment.js`, `web/scene3d.js` |
 | Subtle weapon-swing motion blur & killing-blow slow-mo camera push-in | **Implemented** | `web/combat.js`, `web/marbleduel.js`, `web/warriorduel.js` |
 | Distinct per-piece audio & Hidden Queen reveal profiles | **Implemented** | `web/app.js`, `web/marbleduel.js` |

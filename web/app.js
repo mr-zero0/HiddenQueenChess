@@ -41,32 +41,43 @@ class CombatAudio {
     const ctx = this.ctx;
     const comp = ctx.createDynamicsCompressor();
     comp.threshold.value = -14;
-    comp.knee.value = 8;
-    comp.ratio.value = 4;
-    comp.attack.value = 0.002;
-    comp.release.value = 0.12;
+    comp.knee.value = 10;
+    comp.ratio.value = 3.5;
+    comp.attack.value = 0.003;
+    comp.release.value = 0.14;
     comp.connect(ctx.destination);
+    // Warm acoustic roll-off so stone and steel sit naturally in a real hall (no harsh digital fizz)
+    const warmth = ctx.createBiquadFilter();
+    warmth.type = 'lowpass';
+    warmth.frequency.value = 7200;
+    warmth.Q.value = 0.5;
+    warmth.connect(comp);
     this.master = ctx.createGain();
-    this.master.gain.value = 0.9;
-    this.master.connect(comp);
+    this.master.gain.value = 0.92;
+    this.master.connect(warmth);
 
-    // Stone-hall impulse: decaying noise with darker tail, ~0.9 s
-    const len = Math.floor(ctx.sampleRate * 0.9);
+    // Stone-hall impulse: subtle early wall reflections + dark decaying tail, ~1.15 s
+    const len = Math.floor(ctx.sampleRate * 1.15);
     const ir = ctx.createBuffer(2, len, ctx.sampleRate);
+    const early = [0.014, 0.029, 0.047, 0.071];
     for (let ch = 0; ch < 2; ch++) {
       const d = ir.getChannelData(ch);
       let lp = 0;
       for (let i = 0; i < len; i++) {
         const t = i / len;
-        lp += ((Math.random() * 2 - 1) - lp) * (0.55 - 0.4 * t);
-        d[i] = lp * Math.pow(1 - t, 3.2);
+        lp += ((Math.random() * 2 - 1) - lp) * (0.48 - 0.34 * t);
+        d[i] = lp * Math.pow(1 - t, 2.9);
       }
+      early.forEach((sec, k) => {
+        const idx = Math.floor((sec + ch * 0.004) * ctx.sampleRate);
+        if (idx < len) d[idx] += (0.35 - k * 0.06) * (ch === 0 ? 1 : -1);
+      });
     }
     const verb = ctx.createConvolver();
     verb.buffer = ir;
     this.convolver = verb;
     this.reverbSend = ctx.createGain();
-    this.reverbSend.gain.value = 0.22;
+    this.reverbSend.gain.value = 0.3;
     this.reverbSend.connect(verb);
     verb.connect(this.master);
 
@@ -219,58 +230,60 @@ class CombatAudio {
     const t = this._now();
     if (t === null) return;
     if (ev?.is_castling) {
-      if (this._playSample(['castle', 'move_castle', 'move'], t, { gain: 0.78, wet: 0.45 })) return;
-      // Twin stone-slide rumble + two locking marble clicks (King + Rook)
-      this._noise(t, 0.22, { type: 'bandpass', freq: 520, freqEnd: 240, Q: 1.1, gain: 0.2, attack: 0.03, wet: 0.4 });
-      this._thump(t, 125, 48, 0.14, 0.28);
-      this._noise(t + 0.14, 0.18, { type: 'bandpass', freq: 680, freqEnd: 320, Q: 1.2, gain: 0.16, attack: 0.02, wet: 0.4 });
-      this._thump(t + 0.18, 95, 38, 0.16, 0.32);
-      this._ring(t + 0.2, 1600, { ratios: [1, 2.4, 4.0], decay: 0.06, gain: 0.05 });
+      // Two weighted marble pieces sliding across stone and locking down in sequence
+      this._noise(t, 0.2, { type: 'bandpass', freq: 620, freqEnd: 310, Q: 1.4, gain: 0.14, attack: 0.025, wet: 0.45 });
+      this._thump(t + 0.05, 130, 52, 0.11, 0.26);
+      this._ring(t + 0.05, 1750, { ratios: [1, 2.35], decay: 0.045, gain: 0.032, wet: 0.35 });
+      this._noise(t + 0.16, 0.22, { type: 'bandpass', freq: 480, freqEnd: 240, Q: 1.5, gain: 0.16, attack: 0.025, wet: 0.45 });
+      this._thump(t + 0.24, 105, 42, 0.14, 0.32);
+      this._ring(t + 0.24, 1420, { ratios: [1, 2.3], decay: 0.05, gain: 0.038, wet: 0.35 });
       return;
     }
     const piece = ev?.attacker_start_type || 'pawn';
-    if (this._playSample([`move_${piece}`, 'move'], t, { gain: 0.7, wet: 0.35 })) return;
+    // Every piece uses natural weighted marble-on-stone acoustics differentiated by mass & stride
     switch (piece) {
       case 'pawn':
-        // Crisp light marble click-tap
-        this._ring(t, 2550 + Math.random() * 250, { ratios: [1, 2.35, 4.1], decay: 0.05, gain: 0.055, wet: 0.25 });
-        this._thump(t, 240, 125, 0.055, 0.15);
-        this._noise(t, 0.025, { type: 'highpass', freq: 2600, gain: 0.09, attack: 0.001, wet: 0.15 });
+        // Small weighted pawn set down crisply
+        this._thump(t, 210, 105, 0.055, 0.17);
+        this._ring(t, 2350 + Math.random() * 200, { ratios: [1, 2.4], decay: 0.036, gain: 0.035, wet: 0.28 });
+        this._noise(t, 0.02, { type: 'bandpass', freq: 2100, Q: 1.6, gain: 0.06, attack: 0.001, wet: 0.2 });
         break;
       case 'knight':
-        // Distinct double-beat horse hoof clip-clop
-        this._thump(t, 195, 88, 0.065, 0.24);
-        this._noise(t, 0.032, { type: 'bandpass', freq: 980, Q: 2.2, gain: 0.2, attack: 0.002, wet: 0.28 });
-        this._thump(t + 0.085, 165, 72, 0.07, 0.22);
-        this._noise(t + 0.085, 0.036, { type: 'bandpass', freq: 760, Q: 2.0, gain: 0.18, attack: 0.002, wet: 0.32 });
+        // Sculpted marble leap: soft lift brush, then a two-point weighted landing
+        this._noise(t, 0.06, { type: 'bandpass', freq: 950, freqEnd: 520, Q: 1.5, gain: 0.07, attack: 0.01, wet: 0.3 });
+        this._thump(t + 0.05, 165, 74, 0.07, 0.23);
+        this._ring(t + 0.05, 1850, { ratios: [1, 2.32], decay: 0.04, gain: 0.035, wet: 0.32 });
+        this._thump(t + 0.115, 140, 62, 0.075, 0.2);
+        this._ring(t + 0.115, 1620, { ratios: [1, 2.28], decay: 0.04, gain: 0.028, wet: 0.32 });
         break;
       case 'bishop':
-        // Smooth stone glide + soft warm sacred chime harmonic
-        this._noise(t, 0.14, { type: 'bandpass', freq: 1100, freqEnd: 1700, Q: 1.5, gain: 0.1, attack: 0.025, wet: 0.55 });
-        this._ring(t + 0.02, 659, { ratios: [1, 2.0, 3.0], decay: 0.32, gain: 0.045, wet: 0.7 });
-        this._thump(t + 0.03, 170, 95, 0.07, 0.12);
+        // Tall slender stone glide ending with a clean medium-pitch marble click
+        this._noise(t, 0.13, { type: 'bandpass', freq: 1150, freqEnd: 620, Q: 1.6, gain: 0.085, attack: 0.02, wet: 0.38 });
+        this._thump(t + 0.05, 175, 86, 0.07, 0.19);
+        this._ring(t + 0.05, 2050 + Math.random() * 140, { ratios: [1, 2.38], decay: 0.045, gain: 0.036, wet: 0.35 });
         break;
       case 'rook':
-        // Heavy grinding stone drag + deep tower thud
-        this._noise(t, 0.22, { type: 'lowpass', freq: 420, freqEnd: 190, Q: 1.0, gain: 0.28, attack: 0.03, wet: 0.45 });
-        this._noise(t, 0.18, { type: 'bandpass', freq: 620, freqEnd: 280, Q: 1.8, gain: 0.14, attack: 0.02, wet: 0.3 });
-        this._thump(t + 0.04, 92, 36, 0.2, 0.38);
+        // Heavy flat-based marble block dragged across stone, settling solidly
+        this._noise(t, 0.18, { type: 'bandpass', freq: 680, freqEnd: 280, Q: 1.4, gain: 0.17, attack: 0.02, wet: 0.4 });
+        this._noise(t, 0.14, { type: 'lowpass', freq: 260, gain: 0.14, attack: 0.02, wet: 0.25 });
+        this._thump(t + 0.06, 108, 42, 0.14, 0.34);
+        this._ring(t + 0.06, 1380, { ratios: [1, 2.22], decay: 0.05, gain: 0.032, wet: 0.32 });
         break;
       case 'queen':
-        // Silky swift glide + bright crystalline shimmer
-        this._noise(t, 0.16, { type: 'bandpass', freq: 1600, freqEnd: 3400, Q: 1.2, gain: 0.11, attack: 0.02, wet: 0.65 });
-        this._ring(t + 0.015, 1318, { ratios: [1, 1.5, 2.0, 3.0], decay: 0.28, gain: 0.045, wet: 0.75 });
-        this._thump(t + 0.02, 200, 110, 0.06, 0.11);
+        // Swift balanced polished-stone slide into a refined crisp base click
+        this._noise(t, 0.14, { type: 'bandpass', freq: 1450, freqEnd: 780, Q: 1.4, gain: 0.09, attack: 0.018, wet: 0.42 });
+        this._thump(t + 0.05, 152, 72, 0.08, 0.23);
+        this._ring(t + 0.05, 1920 + Math.random() * 140, { ratios: [1, 2.34, 3.85], decay: 0.05, gain: 0.04, wet: 0.38 });
         break;
       case 'king':
-        // Regal double settle + low bronze pulse
-        this._thump(t, 118, 46, 0.16, 0.32);
-        this._thump(t + 0.09, 98, 40, 0.22, 0.34);
-        this._ring(t + 0.02, 220, { ratios: [1, 2.0, 2.98], decay: 0.45, gain: 0.05, wet: 0.6 });
-        this._noise(t, 0.08, { type: 'lowpass', freq: 520, gain: 0.16, wet: 0.35 });
+        // Heaviest piece: unhurried settle with deep marble body resonance
+        this._noise(t, 0.12, { type: 'bandpass', freq: 520, freqEnd: 260, Q: 1.5, gain: 0.11, attack: 0.02, wet: 0.42 });
+        this._thump(t + 0.04, 118, 46, 0.15, 0.3);
+        this._ring(t + 0.04, 1480, { ratios: [1, 2.25], decay: 0.055, gain: 0.035, wet: 0.36 });
+        this._thump(t + 0.11, 98, 44, 0.12, 0.14);
         break;
       default:
-        this._noise(t, 0.07, { type: 'lowpass', freq: 700, gain: 0.16, wet: 0.3 });
+        this._noise(t, 0.07, { type: 'lowpass', freq: 700, gain: 0.12, wet: 0.3 });
         this._thump(t, 140, 70, 0.08, 0.18);
     }
   }
@@ -583,14 +596,16 @@ class CombatAudio {
     this._thump(t, 70, 40, 0.5, 0.25);
   }
 
-  // Duel stages emitted by the DuelDirector (tailored to the attacking piece)
+  // Duel stages: layer real recorded stone/steel/plate transients with physical synthesis
+  // so clashes have crisp metallic attack AND natural ringing resonance inside the castle hall.
   playStage(stage, piece = 'pawn', isReveal = false) {
     const t = this._now();
     if (t !== null) {
+      const rateByPiece = { pawn: 1.12, queen: 1.08, bishop: 1.0, knight: 0.94, king: 0.84, rook: 0.76 };
+      const rate = rateByPiece[piece] || 1.0;
       const keys = isReveal ? [`${stage}_reveal`, `${stage}_${piece}`, stage] : [`${stage}_${piece}`, stage];
-      if (this._playSample(keys, t, { gain: stage === 'step' ? 0.5 : 0.8, wet: stage === 'shatter' || stage === 'royal-shatter' ? 0.7 : 0.45 })) {
-        return;
-      }
+      const layerGain = stage === 'step' ? 0.34 : stage === 'whoosh' ? 0.26 : stage === 'parry' ? 0.42 : 0.48;
+      this._playSample(keys, t, { gain: layerGain, wet: stage === 'crack' || stage === 'rubble' ? 0.6 : 0.45, rate });
     }
     switch (stage) {
       case 'step': this.playStep(piece, isReveal); break;

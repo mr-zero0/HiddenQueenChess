@@ -56,7 +56,7 @@ In **Hidden Queen Chess**, each player secretly designates one of their 8 pawns 
   - During captures and checkmates, marble pieces come alive as articulated statue warriors (footman pawn, mounted knight, war priest bishop, tower guard rook, sword maiden queen, and crowned king) solved with two-bone IK so hands stay on weapons/shields and feet stay planted.
   - Attacks trade parries with sparks and steel rings before a slow-motion finishing blow with a synchronized camera push-in sends cracks racing across the stone, shatters the victim into physics-driven 3D marble fragments, and drops loose weapons and shields that bounce and clatter across the board.
   - Depth of field, directional motion blur on fast weapon swings, volumetric light shafts, film grain, filmic colour grade, lens vignette, impact chromatic aberration, and bloom post-processing run during duels.
-  - Real recorded CC0 sound effects (81 Kenney Impact & RPG Audio `.ogg` files in `web/audio/`) routed through the stone-hall reverb, with distinct per-piece synthesized Web Audio foley fallbacks for moves, castling, clashes, impacts, cracks, shatters, rubble, and Hidden Queen reveals.
+  - Curated real recorded CC0 foley (30 Kenney stone, footstep, steel clash, plate armor, and cloth `.ogg` files in `web/audio/`) **layered** with warm physically-modeled marble-on-stone and blade-mode Web Audio synthesis inside a stone-hall reverb.
   - Articulated marble statue warriors with two-bone IK (including mounted knight, flowing cloaks, exact weapon-to-shield contact points, and loose tumbling weapons/shields), plus optional realistic rigged glTF model drop-in via `web/models/manifest.json`.
   - **Checkmate Royal Final Duel**: Checkmate chains straight from any blocker into a final duel against the enemy King.
   - Background shader/reflection pre-warming eliminates first-capture hitches.
@@ -152,7 +152,7 @@ HiddenQueenChess/
 │   ├── materials.js             # Procedural PBR marble/gold/stone/velvet + photo-texture drop-in
 │   ├── textures/                # Installed CC0 PBR textures, env/castle.exr & manifest.json (21.7 MB)
 │   ├── models/                  # Optional realistic rigged warrior .glb models + manifest.json (empty by default)
-│   ├── audio/                   # Installed Kenney CC0 recorded .ogg SFX + manifest.json (0.74 MB)
+│   ├── audio/                   # Curated Kenney CC0 stone/steel/footstep .ogg layers + manifest.json
 │   ├── brand-logo.svg           # Vector crest logo
 │   ├── favicon.svg              # Vector browser icon
 │   ├── favicon.ico              # Multi-platform favicon

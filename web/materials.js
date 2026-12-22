@@ -401,7 +401,7 @@ function upgradeFromPhotoTextures(lib) {
       const loader = new THREE.ImageLoader();
       for (const [key, files] of Object.entries(manifest)) {
         const mat = lib[key];
-        if (!mat || typeof files !== 'object') continue;
+        if (!mat || !files || typeof files !== 'object') continue;
         for (const [slot, file] of Object.entries(files)) {
           const tex = mat[slot];
           if (!['map', 'normalMap', 'roughnessMap'].includes(slot) || !tex) continue;

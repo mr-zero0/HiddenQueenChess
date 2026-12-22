@@ -816,6 +816,7 @@ function buildHorse(mats, root) {
 
 const gltfTemplates = new Map();
 let gltfLoadPromise = null;
+let cloneSkinnedFn = null;
 
 /**
  * Loads optional sculpted glTF warrior models listed in /static/models/manifest.json.
@@ -836,7 +837,11 @@ export function loadWarriorModels() {
     }
     const entries = Object.entries(manifest || {}).filter(([k, v]) => KITS[k] && v && typeof v.file === 'string');
     if (!entries.length) return 0;
-    const { GLTFLoader } = await import('/static/vendor/loaders/GLTFLoader.js');
+    const [{ GLTFLoader }, { clone }] = await Promise.all([
+      import('/static/vendor/loaders/GLTFLoader.js'),
+      import('/static/vendor/utils/SkeletonUtils.js'),
+    ]);
+    cloneSkinnedFn = clone;
     const loader = new GLTFLoader();
     let loaded = 0;
     await Promise.all(entries.map(async ([type, spec]) => {
@@ -853,7 +858,12 @@ export function loadWarriorModels() {
         root.scale.setScalar(finalScale);
         root.position.set(-center.x * finalScale, -box.min.y * finalScale, -center.z * finalScale);
         if (spec.yaw) root.rotation.y = Number(spec.yaw);
-        gltfTemplates.set(type, { scene: root, clips: gltf.animations || [], keepMaterials: Boolean(spec.keepMaterials), height: targetH });
+        gltfTemplates.set(type, {
+          scene: root,
+          clips: gltf.animations || [],
+          keepMaterials: Boolean(spec.keepMaterials),
+          height: targetH,
+        });
         loaded += 1;
       } catch (err) {
         console.warn(`Warrior glTF model failed for ${type}:`, spec.file, err);
@@ -864,11 +874,20 @@ export function loadWarriorModels() {
   return gltfLoadPromise;
 }
 
+const CLIP_MATCHERS = {
+  idle: /idle|stand|guard|breathe/i,
+  walk: /walk|run|march|gallop|charge|move/i,
+  attack: /attack|slash|swing|thrust|strike|stab|chop|hit/i,
+  block: /block|parry|defend|shield/i,
+  recoil: /recoil|hurt|damage|stagger|knock/i,
+  death: /death|die|fall|collapse/i,
+};
+
 function createGltfWarrior(type, color, lib, tpl) {
   const mats = makeMaterials(color, lib);
   const group = new THREE.Group();
   group.name = `${color}-${type}-warrior-gltf`;
-  const model = tpl.scene.clone(true);
+  const model = cloneSkinnedFn ? cloneSkinnedFn(tpl.scene) : tpl.scene.clone(true);
   model.traverse((o) => {
     if (!o.isMesh) return;
     o.castShadow = true;
@@ -880,6 +899,25 @@ function createGltfWarrior(type, color, lib, tpl) {
     }
   });
   group.add(model);
+
+  // Optional embedded glTF animation clips (idle/walk/attack/block/recoil/death)
+  let mixer = null;
+  const actions = {};
+  let activeAction = null;
+  let activeClipKey = null;
+  if (tpl.clips.length) {
+    mixer = new THREE.AnimationMixer(model);
+    for (const [key, rx] of Object.entries(CLIP_MATCHERS)) {
+      const clip = tpl.clips.find((c) => rx.test(c.name));
+      if (clip) actions[key] = mixer.clipAction(clip);
+    }
+    if (actions.idle) {
+      actions.idle.play();
+      activeAction = actions.idle;
+      activeClipKey = 'idle';
+    }
+  }
+
   // Minimal weapon anchor so duel contact/motion-blur helpers work uniformly with glTF models
   const weapon = new THREE.Object3D();
   weapon.position.set(-0.18, tpl.height * 0.58, 0.28);
@@ -891,8 +929,23 @@ function createGltfWarrior(type, color, lib, tpl) {
     weapon,
     shield: null,
     pelvis: bodyPivot,
+    mixer,
+    playClip(name, { loop = true, fade = 0.14 } = {}) {
+      if (!mixer || !actions[name] || activeClipKey === name) return;
+      const next = actions[name];
+      next.reset();
+      next.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, loop ? Infinity : 1);
+      next.clampWhenFinished = !loop;
+      next.fadeIn(fade).play();
+      if (activeAction) activeAction.fadeOut(fade);
+      activeAction = next;
+      activeClipKey = name;
+    },
+    updateMixer(dt) {
+      if (mixer && dt > 0) mixer.update(dt);
+    },
     apply(pose) {
-      if (!pose) return;
+      if (!pose || mixer) return;
       model.rotation.x = (pose.lean || 0) * 0.6;
       model.rotation.y = (pose.twist || 0) * 0.6;
       weapon.position.set(-0.18, tpl.height * 0.58 + (pose.lean || 0) * 0.08, 0.28 + Math.max(0, pose.lean || 0) * 0.16);

@@ -219,6 +219,7 @@ class CombatAudio {
     const t = this._now();
     if (t === null) return;
     if (ev?.is_castling) {
+      if (this._playSample(['castle', 'move_castle', 'move'], t, { gain: 0.78, wet: 0.45 })) return;
       // Twin stone-slide rumble + two locking marble clicks (King + Rook)
       this._noise(t, 0.22, { type: 'bandpass', freq: 520, freqEnd: 240, Q: 1.1, gain: 0.2, attack: 0.03, wet: 0.4 });
       this._thump(t, 125, 48, 0.14, 0.28);
@@ -413,6 +414,7 @@ class CombatAudio {
   playCheck() {
     const t = this._now();
     if (t === null) return;
+    if (this._playSample(['check'], t, { gain: 0.8, wet: 0.75 })) return;
     // Low tolling bell: menace without a game-show beep
     this._ring(t, 196, { ratios: [1, 2.0, 2.4, 3.0, 4.2], decay: 1.6, gain: 0.14 });
   }
@@ -420,6 +422,7 @@ class CombatAudio {
   playReveal() {
     const t = this._now();
     if (t === null) return;
+    if (this._playSample(['reveal'], t, { gain: 0.85, wet: 0.8 })) return;
     this._noise(t, 0.45, { type: 'bandpass', freq: 600, freqEnd: 4200, Q: 0.8, gain: 0.12, attack: 0.25, wet: 0.8 });
     this._ring(t + 0.22, 880, { ratios: [1, 2.0, 3.01, 4.17], decay: 1.4, gain: 0.07 });
     this._thump(t + 0.22, 120, 50, 0.3, 0.3);

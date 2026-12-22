@@ -301,9 +301,11 @@ export class WarriorDuelDirector extends MarbleDuelDirector {
       this.bloom = Math.min(1, this.bloom + 0.35);
       this.fovPunch.velocity -= 18;
       this._kickCamera(eng.axis, 0.08);
+      eng.mesh.userData.rig?.playClip?.('block', { loop: false, fade: 0.08 });
       this._emit('parry');
       return;
     }
+    eng.mesh.userData.rig?.playClip?.('recoil', { loop: false, fade: 0.08 });
     this._emit('hit');
     super._hit(eng, h, i);
     if (eng.style.launch && eng.body?.kind === 'fly') {
@@ -432,6 +434,12 @@ export class WarriorDuelDirector extends MarbleDuelDirector {
       P.lean += 0.1 * w;
     }
     rig.apply(P);
+    if (rig.mixer) {
+      if (walking) rig.playClip?.('walk', { loop: true, fade: 0.12 });
+      else if (seg.kind === 'exchange') rig.playClip?.('attack', { loop: false, fade: 0.1 });
+      else rig.playClip?.('idle', { loop: true, fade: 0.18 });
+      rig.updateMixer?.(dt);
+    }
     // Track weapon-tip velocity in screen space to drive brief directional swing motion blur
     if (seg.kind === 'exchange' && dt > 1e-4 && this.attacker.userData.rig?.weapon) {
       const tipW = weaponPoint(this.attacker, 'tip');
@@ -461,6 +469,7 @@ export class WarriorDuelDirector extends MarbleDuelDirector {
       if (!rig || !eng.defTrack) continue;
       evalTrack(eng.defTrack, this.t - eng.exchange.start, P);
       rig.apply(P);
+      rig.updateMixer?.(dt);
       const horse = eng.mesh.userData.horse;
       if (horse) {
         horse.gait = 0;

@@ -15,6 +15,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "web" / "textures"
+MODELS_OUT = ROOT / "web" / "models"
+AUDIO_OUT = ROOT / "web" / "audio"
+PIECE_TYPES = ("pawn", "knight", "bishop", "rook", "queen", "king")
+AUDIO_EXT = (".ogg", ".wav", ".mp3")
+MODEL_EXT = (".glb", ".gltf")
 
 # material key in web/materials.js -> (ambientCG asset, max size in px, maps to use)
 MATERIALS = {
@@ -107,6 +112,52 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     manifest_path.write_text(json.dumps(manifest, indent=2))
     print(f"\nWrote {manifest_path}")
+
+    # Optional sculpted warrior glTF models placed in the source folder
+    models_manifest_path = MODELS_OUT / "manifest.json"
+    models_manifest = json.loads(models_manifest_path.read_text()) if models_manifest_path.exists() else {}
+    models_added = []
+    for piece in PIECE_TYPES:
+        for f in sorted(src.glob(f"{piece}.*")):
+            if f.is_file() and f.suffix.lower() in MODEL_EXT:
+                MODELS_OUT.mkdir(parents=True, exist_ok=True)
+                dest = MODELS_OUT / f.name
+                shutil.copy2(f, dest)
+                models_manifest[piece] = models_manifest.get(piece, {"file": f.name, "scale": 1.0, "yaw": 0, "keepMaterials": False})
+                models_manifest[piece]["file"] = f.name
+                models_added.append(f"{piece} -> {f.name}")
+                break
+    if models_added:
+        models_manifest_path.write_text(json.dumps(models_manifest, indent=2))
+        print(f"Installed models: {', '.join(models_added)}")
+
+    # Optional recorded SFX & stone-hall IR placed in the source folder
+    audio_manifest_path = AUDIO_OUT / "manifest.json"
+    audio_manifest = json.loads(audio_manifest_path.read_text()) if audio_manifest_path.exists() else {}
+    audio_added = []
+    for f in sorted(src.iterdir()):
+        if not f.is_file() or f.suffix.lower() not in AUDIO_EXT:
+            continue
+        stem = f.stem.lower()
+        AUDIO_OUT.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(f, AUDIO_OUT / f.name)
+        if stem in ("hall_ir", "hallir"):
+            audio_manifest["hallIr"] = f.name
+        else:
+            key = stem.rstrip("0123456789_-") or stem
+            existing = audio_manifest.get(key)
+            if isinstance(existing, list):
+                if f.name not in existing:
+                    existing.append(f.name)
+            elif isinstance(existing, str) and existing != f.name:
+                audio_manifest[key] = [existing, f.name]
+            else:
+                audio_manifest[key] = f.name
+        audio_added.append(f.name)
+    if audio_added:
+        audio_manifest_path.write_text(json.dumps(audio_manifest, indent=2))
+        print(f"Installed audio: {', '.join(audio_added)}")
+
     if missing:
         print("Not found yet:\n  " + "\n  ".join(missing))
     else:

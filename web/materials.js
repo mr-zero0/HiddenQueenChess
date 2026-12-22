@@ -335,7 +335,7 @@ export function createMaterialLibrary(renderer) {
     wallStone: new THREE.MeshStandardMaterial({ ...wallSet, color: 0xffffff, roughness: 1, metalness: 0 }),
     bannerFabric: new THREE.MeshStandardMaterial({ ...fabricSet, color: 0xffffff, roughness: 1, metalness: 0, side: THREE.DoubleSide }),
   };
-  upgradeFromPhotoTextures(lib, aniso);
+  upgradeFromPhotoTextures(lib);
   return lib;
 }
 
@@ -377,6 +377,8 @@ export function variantOf(material, { offsetX = Math.random(), offsetY = Math.ra
     if (!src) continue;
     const t = src.clone();
     t.needsUpdate = true;
+    // remembered so a photo texture installed later reaches every variant too
+    (src.userData.variants ||= []).push(t);
     t.offset.set(offsetX, offsetY);
     t.center.set(0.5, 0.5);
     t.rotation = rotation;
@@ -386,29 +388,28 @@ export function variantOf(material, { offsetX = Math.random(), offsetY = Math.ra
   return m;
 }
 
-// Optional: real photographed CC0 textures dropped into /static/textures/ win over procedural ones.
-// manifest.json format: { "whiteMarble": { "map": "marble_white/color.jpg", "normalMap": "...", "roughnessMap": "..." }, ... }
-function upgradeFromPhotoTextures(lib, aniso) {
+// Optional: real photographed CC0 textures (REALISM_ASSETS.md) win over the procedural ones.
+// manifest.json: { "whiteMarble": { "map": "whiteMarble/color.jpg", "normalMap": "...", "roughnessMap": "..." }, ... }
+// The photo replaces the image inside the existing texture objects, so every material already
+// cloned from the library (board squares, pieces, warriors, the matte hall copies) picks it up,
+// keeping each one's own repeat, offset and colour space.
+function upgradeFromPhotoTextures(lib) {
   fetch('/static/textures/manifest.json')
     .then((res) => (res.ok ? res.json() : null))
     .then((manifest) => {
       if (!manifest) return;
-      const loader = new THREE.TextureLoader();
+      const loader = new THREE.ImageLoader();
       for (const [key, files] of Object.entries(manifest)) {
         const mat = lib[key];
-        if (!mat) continue;
+        if (!mat || typeof files !== 'object') continue;
         for (const [slot, file] of Object.entries(files)) {
-          if (!['map', 'normalMap', 'roughnessMap'].includes(slot)) continue;
-          const prev = mat[slot];
-          loader.load(`/static/textures/${file}`, (tex) => {
-            tex.wrapS = THREE.RepeatWrapping;
-            tex.wrapT = THREE.RepeatWrapping;
-            tex.anisotropy = aniso;
-            if (slot === 'map') tex.colorSpace = THREE.SRGBColorSpace;
-            if (prev) tex.repeat.copy(prev.repeat);
-            mat[slot] = tex;
-            mat.needsUpdate = true;
-          });
+          const tex = mat[slot];
+          if (!['map', 'normalMap', 'roughnessMap'].includes(slot) || !tex) continue;
+          loader.load(`/static/textures/${file}`, (img) => {
+            tex.image = img;
+            tex.needsUpdate = true;
+            for (const v of tex.userData.variants || []) v.needsUpdate = true;
+          }, undefined, () => console.warn(`Photo texture missing: ${file}`));
         }
       }
     })

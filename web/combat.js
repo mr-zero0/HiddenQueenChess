@@ -961,6 +961,14 @@ export const CinematicShader = {
     uGrade: { value: 0 },
     uVignette: { value: 0 },
     uAberration: { value: 0 },
+    // depth of field: the duel stays sharp, the hall behind (and anything close to the lens) goes soft
+    tDepth: { value: null },
+    uDof: { value: 0 },
+    uFocus: { value: 4 },
+    uNear: { value: 0.1 },
+    uFar: { value: 90 },
+    uTexel: { value: null },
+    uMaxBlur: { value: 7 },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -976,17 +984,51 @@ export const CinematicShader = {
     uniform float uGrade;
     uniform float uVignette;
     uniform float uAberration;
+    uniform sampler2D tDepth;
+    uniform float uDof;
+    uniform float uFocus;
+    uniform float uNear;
+    uniform float uFar;
+    uniform vec2 uTexel;
+    uniform float uMaxBlur;
     varying vec2 vUv;
     float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+    // circle of confusion (0 = in focus, 1 = maximum blur) from the scene depth
+    float coc(vec2 uv) {
+      float d = texture2D(tDepth, uv).x;
+      float z = (uNear * uFar) / (uFar - d * (uFar - uNear));
+      return clamp(abs(z - uFocus) / max(z, 0.01) * 1.25 - 0.1, 0.0, 1.0) * uDof;
+    }
     void main() {
       vec2 c = vUv - 0.5;
       float r2 = dot(c, c);
       vec2 off = c * uAberration * (0.4 + r2 * 3.0);
-      vec3 col = vec3(
-        texture2D(tDiffuse, vUv + off).r,
-        texture2D(tDiffuse, vUv).g,
-        texture2D(tDiffuse, vUv - off).b
-      );
+      vec3 col;
+      float c0 = uDof > 0.001 ? coc(vUv) : 0.0;
+      if (c0 > 0.03) {
+        // gather blur on a golden-angle disc; in-focus taps are skipped so sharp fighters never
+        // smear a halo into the soft background behind them
+        vec3 acc = texture2D(tDiffuse, vUv).rgb;
+        float wsum = 1.0;
+        float radius = uMaxBlur * c0;
+        for (int i = 0; i < 16; i++) {
+          float fi = float(i);
+          float tr = sqrt((fi + 0.5) / 16.0);
+          float a = fi * 2.39996;
+          vec2 uv = vUv + vec2(cos(a), sin(a)) * tr * radius * uTexel;
+          float sc = coc(uv);
+          float w = clamp((sc - tr * c0) * 5.0 + 1.0, 0.0, 1.0);
+          acc += texture2D(tDiffuse, uv).rgb * w;
+          wsum += w;
+        }
+        col = acc / wsum;
+      } else {
+        col = vec3(
+          texture2D(tDiffuse, vUv + off).r,
+          texture2D(tDiffuse, vUv).g,
+          texture2D(tDiffuse, vUv - off).b
+        );
+      }
       float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
       vec3 graded = col;
       graded = mix(graded, graded * vec3(1.05, 1.0, 0.9), smoothstep(0.4, 0.95, l));

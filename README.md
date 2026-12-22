@@ -49,28 +49,15 @@ In **Hidden Queen Chess**, each player secretly designates one of their 8 pawns 
   - Every square is cut from a different part of the slab, set in a brass inlay grid.
   - A bevelled veined frame carries gold-leaf a–h / 1–8 lettering and corner rosettes.
   - Board styles: Marble, Lapis, Rosso, Verde.
-- **Procedural PBR Materials** ([web/materials.js](web/materials.js)): Marble, brushed gold, flagstone, wall stone and velvet are generated in code, with colour, normal and roughness maps. No downloads are needed. To use photographed CC0 textures (e.g. from Poly Haven or ambientCG), drop them into `web/textures/` and list them in `web/textures/manifest.json`, for example `{ "whiteMarble": { "map": "marble/color.jpg", "normalMap": "marble/normal.jpg", "roughnessMap": "marble/rough.jpg" } }`. Material keys: `whiteMarble`, `blackMarble`, `frameMarble`, `gold`, `floorStone`, `wallStone`, `bannerFabric`. Reload after adding them.
-- **3D Armored Warrior Standees**: Photographic medieval warrior art combined with volumetric 3D cuirasses, articulated shoulder-pivoted weapon & shield arms, detailed weaponry (swords/greatswords, halberds, pennant lances, runed staves, kite shields), and animated flowing cloth capes.
-- **Fast, Physically Based Duels** ([web/combat.js](web/combat.js)):
-  - Each capture plays out in roughly 1.5 to 2.5 seconds of real time. Short hit-stops (about 0.1 s) and brief speed ramps replace long slow-motion stretches.
-  - Every piece has its own move set, impact effects and sound:
-
-    | Attacker | Choreography | Signature effect |
-    |---|---|---|
-    | Pawn | Shield bash, then a thrust through the gap | Shield-thud shove, hot steel sparks |
-    | Knight | Full-gallop lance charge | Hoof dust, motion blur, lance splinters, skid gouges |
-    | Bishop | Staff raised high and brought down | Sacred light burst, expanding light rings, floating motes, scorched ring |
-    | Rook | Wind-up and overhead halberd chop | Cracked flagstone, flying stone chips, dust plume, sub-bass boom |
-    | Queen | Three-cut flurry (two blocked, the third lands) | Gold sparks, gilded blade trails, motion blur |
-    | King | Executioner's two-handed blow | Gold sparks, cracked floor, radial dust ring, deep impact |
-    | Hidden Queen | Feint, block, then riposte as she transforms | Ember burst and shockwave on reveal, gold sparks |
-
-  - Cinematic look during duels: a volumetric light shaft with drifting dust motes, film grain, a filmic colour grade, a lens vignette, and chromatic aberration that flares on hard impacts.
-  - Spring-damped body lean. The defeated fighter topples as a rigid inverted pendulum (θ'' = 3g/2L·sinθ), slides along the floor and lands with a camera jolt.
-  - Motion-blurred hot-metal sparks that cool from white to orange and bounce. Soft billowing dust sprites, blade-swipe streaks, contact flashes, and weapons and crowns that tumble with gravity, spin and floor bounces.
-  - Profile camera shots, handheld sway, a recoil kick and an FOV punch on impact, and smooth trauma-based shake. Bloom post-processing runs only during duels.
-  - Synthesised foley: steel rings with inharmonic blade partials, swing whooshes, body impacts, armour clatter and a stone-hall reverb.
-  - **Checkmate Royal Final Duel**: Checkmate chains straight from any blocker into a final duel against the enemy King, which knocks the crown loose.
+- **Procedural PBR Materials & Optional Photo Assets** ([web/materials.js](web/materials.js), [web/realism.js](web/realism.js)): Marble, brushed gold, flagstone, wall stone and velvet are generated in code, with colour, normal and roughness maps. No downloads are needed. To upgrade to real CC0 photo-scanned textures and an HDRI lighting environment, see [REALISM_ASSETS.md](REALISM_ASSETS.md) and run `python tools/install_realism_assets.py`.
+- **Polished Board Reflections & Contact Shadows** ([web/realism.js](web/realism.js)): A planar Fresnel-weighted `Reflector` mirrors pieces, statue warriors, debris and lights in the marble surface, paired with soft contact shadows under every piece and optional HDRI environment loading (`RGBELoader` / `EXRLoader`).
+- **3D Armored Statue Warriors & Capture Duels** ([web/warriors.js](web/warriors.js), [web/warriorduel.js](web/warriorduel.js), [web/marbleduel.js](web/marbleduel.js), [web/combat.js](web/combat.js)):
+  - During captures and checkmates, marble pieces come alive as articulated statue warriors (footman pawn, mounted knight, war priest bishop, tower guard rook, sword maiden queen, and crowned king) solved with two-bone IK so hands stay on weapons/shields and feet stay planted.
+  - Attacks trade parries with sparks and steel rings before a slow-motion finishing blow sends cracks racing across the stone, shatters the victim into physics-driven 3D marble fragments, and drops loose weapons and shields that bounce and clatter across the board.
+  - Depth of field, volumetric light shafts, film grain, filmic colour grade, lens vignette, impact chromatic aberration, and bloom post-processing run during duels.
+  - Synthesised Web Audio foley covers both steel combat (rings, whooshes, armour clatter) and marble combat (taps, lands, slides, knocks, cracks, shatters, rubble, tipping).
+  - **Checkmate Royal Final Duel**: Checkmate chains straight from any blocker into a final duel against the enemy King.
+  - Background shader/reflection pre-warming eliminates first-capture hitches.
 - **Event-Distinct Camera Director**: Distinct camera motions for quiet pawn strides, knight leaps, diagonal bishop orbits, heavy rook dollies, royal queen cranes, castling panoramas, profile-shot capture duels, and check whip-pans onto the threatened King.
 - **Drag-and-Play + Click-and-Play**: Drag pieces smoothly across both the **3D Arena** and the **2D Tactical Map** (mouse and touch) or click squares normally.
 - **Move History Arrow Navigation**: Step backward and forward through every ply via `◀` / `▶` buttons, **Live** jump button, clickable SAN log entries, or keyboard shortcuts (`ArrowLeft`, `ArrowRight`, `Home`, `End`).
@@ -145,12 +132,19 @@ HiddenQueenChess/
 ├── .vercelignore                # Excludes desktop/dev files from Vercel bundle
 ├── test_chess.py                # Chess engine, Hidden Queen & AI unit tests (24 tests)
 ├── test_web_api.py              # Web API, assets, timeline, cold-start & token secrecy tests (13 tests)
+├── REALISM_ASSETS.md            # Optional CC0 photo texture & HDRI download guide
+├── tools/
+│   └── install_realism_assets.py # Installs downloaded CC0 textures/HDRI into web/textures/
 ├── web/                         # Responsive 3D Warrior Web UI
 │   ├── index.html               # Layout, HQ prompt overlay, draw/promo/gameover modals & meta
 │   ├── styles.css               # Responsive desktop/tablet/mobile styles & themes
 │   ├── app.js                   # App controller, drag & click play, arrow history & audio
-│   ├── scene3d.js               # Three.js scene: marble board, cameras, move animation & duel staging
-│   ├── combat.js                # Duel director, physics, sparks/dust/slash FX & camera feel
+│   ├── scene3d.js               # Three.js scene: marble board, cameras, prewarm & duel staging
+│   ├── combat.js                # Duel VFX, sparks/dust/slash FX, DoF & cinematic shader
+│   ├── marbleduel.js            # Marble fracture overlay, shatter physics & duel base director
+│   ├── warriors.js              # Articulated marble statue warriors & two-bone IK rig
+│   ├── warriorduel.js           # Statue-warrior combat choreography & loose weapon physics
+│   ├── realism.js               # Planar board Reflector, contact shadows & HDRI loader
 │   ├── pieces.js                # Sculpted Staunton marble & gold chess pieces
 │   ├── environment.js           # Castle throne hall: architecture, torches, banners, god rays
 │   ├── materials.js             # Procedural PBR marble/gold/stone/velvet + photo-texture drop-in
@@ -159,7 +153,7 @@ HiddenQueenChess/
 │   ├── favicon.svg              # Vector browser icon
 │   ├── favicon.ico              # Multi-platform favicon
 │   ├── apple-touch-icon.png     # 180x180 touch/share icon
-│   └── vendor/                  # Vendored Three.js ES module, OrbitControls & bloom post-processing
+│   └── vendor/                  # Vendored Three.js, OrbitControls, Reflector, HDRI/EXR & post-FX
 ├── assets/
 │   └── images/                  # 2D piece icons & warrior standee art
 ├── chess_engine/                # Pure Python chess engine & AI

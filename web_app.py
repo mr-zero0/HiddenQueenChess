@@ -642,12 +642,12 @@ def offer_draw(req: OfferDrawRequest, request: Request):
         moves_played = len(sess.board.move_history)
         if score >= 150 or (moves_played >= 12 and score >= -50):
             sess.state = "GAME_OVER"
-            sess.game_over_reason = "Draw by Agreement (AI Accepted)"
+            sess.game_over_reason = "Draw by Agreement (Engine Accepted)"
             return sess.serialize(
-                banner={"text": "Draw Agreed — Black AI accepted your draw offer.", "tone": "gold"}
+                banner={"text": "Draw Agreed — Black Engine accepted your draw offer.", "tone": "gold"}
             )
         return sess.serialize(
-            banner={"text": "Black AI declined your draw offer — fight on!", "tone": "blue"}
+            banner={"text": "Black Engine declined your draw offer — fight on!", "tone": "blue"}
         )
 
     # 2-Player Local Mode

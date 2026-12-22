@@ -17,7 +17,6 @@ import { OutputPass } from '/static/vendor/postprocessing/OutputPass.js';
 import { ShaderPass } from '/static/vendor/postprocessing/ShaderPass.js';
 import {
   CinematicShader,
-  DuelDirector,
   DustSystem,
   FxLayer,
   LightShaft,
@@ -27,6 +26,10 @@ import {
 } from '/static/combat.js';
 import { createMaterialLibrary } from '/static/materials.js';
 import { createChessPiece, disposeChessPiece } from '/static/pieces.js';
+import { getCrackTexture, getVolumeProfile, stageMarbleWarmup } from '/static/marbleduel.js';
+import { createWarrior } from '/static/warriors.js';
+import { BoardReflection, addContactShadow, enableReflection, loadEnvironmentHDRI } from '/static/realism.js';
+import { WarriorDuelDirector } from '/static/warriorduel.js';
 
 // Board themes are real stone varieties: the light squares are always a pale marble, the dark
 // squares either true black marble or the pale slab stained (lapis / rosso / verde antico).
@@ -40,14 +43,15 @@ const HALL_FOG = 0x1a1210;
 // ~1080p worth of shaded pixels: full-screen HiDPI windows render at this and are upscaled.
 // (MSAA keeps edges clean, so the upscale is barely visible.)
 const RENDER_PIXEL_BUDGET = 1.7e6;
+const DUEL_RES_SCALE = 0.8;
 const PERF_SLOW_MS = 24; // below ~42 fps
 const PERF_FAST_MS = 18; // vsync-bound at 60 Hz
 const PERF_LEVELS = [
-  { resScale: 1, noBlur: false, shadowSize: 2048, torchLights: true },
-  { resScale: 0.88, noBlur: false, shadowSize: 2048, torchLights: false },
-  { resScale: 0.76, noBlur: true, shadowSize: 1024, torchLights: false },
-  { resScale: 0.64, noBlur: true, shadowSize: 1024, torchLights: false },
-  { resScale: 0.52, noBlur: true, shadowSize: 1024, torchLights: false },
+  { resScale: 1, noBlur: false, shadowSize: 2048, torchLights: true, reflection: 0.5 },
+  { resScale: 0.88, noBlur: false, shadowSize: 2048, torchLights: false, reflection: 0.4 },
+  { resScale: 0.76, noBlur: true, shadowSize: 1024, torchLights: false, reflection: 0 },
+  { resScale: 0.64, noBlur: true, shadowSize: 1024, torchLights: false, reflection: 0 },
+  { resScale: 0.52, noBlur: true, shadowSize: 1024, torchLights: false, reflection: 0 },
 ];
 const CAMERA_MAX_Z = 18.2;
 const CAMERA_MAX_Y = 14.4;
@@ -249,14 +253,33 @@ export class Arena3D {
 
     // HDR bloom, only switched on during fights: sparks, contact flashes and blade swipes glow
     // like real hot metal and light instead of flat sprites.
-    const composerTarget = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, samples: 4 });
+    // 2x MSAA is plenty here: fighters are alpha-cut cards and the frame is graded and grained.
+    const composerTarget = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, samples: 2 });
+    // scene depth for the duel's depth of field (read by the cinematic pass)
+    composerTarget.depthTexture = new THREE.DepthTexture(w, h);
     this.composer = new EffectComposer(this.renderer, composerTarget);
-    this.composer.addPass(new RenderPass(this.scene, this.camera));
+    // the composer's second buffer is a clone that would share the first one's depth image
+    this.composer.renderTarget2.depthTexture = new THREE.DepthTexture(w, h);
+    const scenePass = new RenderPass(this.scene, this.camera);
+    // the depth of field reads the depth of whichever buffer the scene was just drawn into
+    const renderScene = scenePass.render.bind(scenePass);
+    scenePass.render = (renderer, writeBuffer, readBuffer, ...rest) => {
+      const cine = this.cinematicPass.uniforms;
+      cine.tDepth.value = readBuffer.depthTexture;
+      cine.uTexel.value.set(1 / readBuffer.width, 1 / readBuffer.height);
+      cine.uMaxBlur.value = 7 * (readBuffer.height / 1080);
+      return renderScene(renderer, writeBuffer, readBuffer, ...rest);
+    };
+    this.composer.addPass(scenePass);
     this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0, 0.5, 1.45);
+    // Bloom is a wide blur anyway: start its mip chain at quarter resolution instead of half.
+    const bloomSetSize = this.bloomPass.setSize.bind(this.bloomPass);
+    this.bloomPass.setSize = (bw, bh) => bloomSetSize(Math.max(2, Math.round(bw / 2)), Math.max(2, Math.round(bh / 2)));
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(new OutputPass());
     // Film look during duels: grain, grade, lens vignette and impact chromatic aberration
     this.cinematicPass = new ShaderPass(CinematicShader);
+    this.cinematicPass.uniforms.uTexel.value = new THREE.Vector2(1 / w, 1 / h);
     this.composer.addPass(this.cinematicPass);
 
     // Shared PBR surfaces (marble, gold, stone, velvet) for board, pieces and hall
@@ -319,6 +342,9 @@ export class Arena3D {
     this.duelSpot.position.set(0, 4.6, 0);
     this.scene.add(this.duelSpot);
     this.scene.add(this.duelSpot.target);
+
+    // polished board: pieces and fighters mirrored in the marble (realism.js)
+    this.boardReflection = new BoardReflection(this.renderer, this.scene);
 
     this.raycaster = new THREE.Raycaster();
     this.pointer = new THREE.Vector2();
@@ -417,6 +443,11 @@ export class Arena3D {
         }
         if (this.activeAnim?.duel) this.hall.setFocus(1);
         if (!PERF_LEVELS[this.perf.level].torchLights) this.hall.setTorchLights(false);
+        this.boardReflection?.enableLights();
+        // a real photographed environment, when installed, replaces the captured hall lighting
+        loadEnvironmentHDRI(this.renderer, this.scene)
+          .catch((err) => console.warn('Environment HDRI not loaded', err));
+        this.schedulePrewarm();
       })
       .catch((err) => console.error('Throne hall failed to load', err));
   }
@@ -1000,6 +1031,65 @@ export class Arena3D {
     return mesh;
   }
 
+  // Hidden Queen reveal / promotion mid-fight: the marble piece is re-carved in a burst of light
+  morphMarble(oldMesh, pieceType, color, isReveal) {
+    const mesh = this.createBoardPiece(color, pieceType, false);
+    mesh.position.copy(oldMesh.position);
+    mesh.quaternion.copy(oldMesh.quaternion);
+    this.disposeMover(oldMesh);
+    this.vfxGroup.add(mesh);
+    const pos = mesh.position;
+    if (isReveal) {
+      this.spawnReveal3D(pos.x, pos.z);
+    } else {
+      this.fx.spawnFlash(new THREE.Vector3(pos.x, 0.6, pos.z), { size: 1.2, life: 0.16, color: [4, 3.6, 2.6] });
+      this.dust.emit(pos.x, 0.03, pos.z, 6, { spread: 0.4 });
+    }
+    this.shakeTimer = 0;
+    return mesh;
+  }
+
+  // For a capture the marble pieces come alive as armoured statue warriors (warriors.js)
+  createWarriorPiece(color, type) {
+    const w = createWarrior(type, color, this.matLib);
+    const ud = w.userData;
+    ud.sculpted = true;
+    ud.baseYaw = color === 'white' ? Math.PI : 0;
+    w.rotation.y = ud.baseYaw;
+    this.applyPieceThemeTo(w, color);
+    enableReflection(w);
+    if (ud.horse) addContactShadow(w, { sx: 0.5, sz: 0.95, opacity: 0.55 });
+    else addContactShadow(w, { sx: 0.62, opacity: 0.5 });
+    return w;
+  }
+
+  // Hidden Queen reveal / promotion mid-fight: the warrior is re-carved in a burst of light
+  morphWarrior(oldMesh, pieceType, color, isReveal) {
+    const mesh = this.createWarriorPiece(color, pieceType);
+    mesh.position.copy(oldMesh.position);
+    mesh.quaternion.copy(oldMesh.quaternion);
+    this.disposeMover(oldMesh);
+    this.vfxGroup.add(mesh);
+    const pos = mesh.position;
+    if (isReveal) {
+      this.spawnReveal3D(pos.x, pos.z);
+    } else {
+      this.fx.spawnFlash(new THREE.Vector3(pos.x, 0.6, pos.z), { size: 1.2, life: 0.16, color: [4, 3.6, 2.6] });
+      this.dust.emit(pos.x, 0.03, pos.z, 6, { spread: 0.4 });
+    }
+    this.shakeTimer = 0;
+    return mesh;
+  }
+
+  // The victor turns back into its chess piece on its new square
+  revertWarrior(oldMesh, pieceType, color) {
+    const mesh = this.createBoardPiece(color, pieceType, false);
+    mesh.position.copy(oldMesh.position).setY(0.03);
+    this.disposeMover(oldMesh);
+    this.vfxGroup.add(mesh);
+    return mesh;
+  }
+
   // Sculpted marble Staunton piece for the board (warriors only appear for capture fights).
   createBoardPiece(color, type, hiddenQueen = false) {
     const piece = createChessPiece(type, color, this.matLib, { hiddenQueen: Boolean(hiddenQueen) });
@@ -1015,6 +1105,8 @@ export class Arena3D {
       m.opacity = 1;
     }
     this.applyPieceThemeTo(piece, color);
+    enableReflection(piece);
+    addContactShadow(piece, { sx: type === 'pawn' ? 0.6 : 0.72, opacity: 0.5 });
     return piece;
   }
 
@@ -1027,7 +1119,7 @@ export class Arena3D {
       const role = m.userData?.role || (m.metalness >= 0.9 ? 'accent' : m.clearcoat !== undefined ? 'body' : 'other');
       if (role === 'accent') {
         m.color.setHex(theme.accent);
-      } else if (role === 'body') {
+      } else if (role === 'body' || role === 'cloak') {
         const src = spec.fromWhite ? this.matLib.whiteMarble : (color === 'white' ? this.matLib.whiteMarble : this.matLib.blackMarble);
         for (const key of ['map', 'normalMap', 'roughnessMap']) {
           if (src[key]) m[key] = src[key];
@@ -1079,7 +1171,14 @@ export class Arena3D {
   disposeMover(mesh) {
     if (!mesh) return;
     this.vfxGroup.remove(mesh);
-    if (mesh.userData?.sculpted) disposeChessPiece(mesh);
+    if (mesh.userData?.sculpted) this.deferDispose(() => disposeChessPiece(mesh));
+  }
+
+  // compileAsync polls every material in the scene until its shader is ready; freeing one
+  // mid-compile crashes the poll, so GPU disposals wait for the background warm-up to finish
+  deferDispose(fn) {
+    if (this._prewarming) (this._pendingDisposals ||= []).push(fn);
+    else fn();
   }
 
   setStandeeOpacity(mesh, opacity) {
@@ -1087,6 +1186,8 @@ export class Arena3D {
     if (!mats) return;
     const clamped = Math.max(0, Math.min(1, opacity));
     const sculpted = mesh.userData.sculpted;
+    const blob = mesh.userData.contactShadow;
+    if (blob) blob.material.opacity = blob.userData.baseOpacity * clamped;
     for (const m of mats) {
       m.opacity = clamped;
       if (sculpted) {
@@ -1362,8 +1463,17 @@ export class Arena3D {
     h = Math.max(1, h);
     this.renderer.setPixelRatio(this.computePixelRatio(w, h));
     this.renderer.setSize(w, h);
-    this.composer.setPixelRatio(this.renderer.getPixelRatio());
+    // The cinematic (fight-only) pipeline renders its scene buffer a little below screen
+    // resolution and upscales in the final pass: grain, motion and bloom hide it completely.
+    this.composer.setPixelRatio(this.renderer.getPixelRatio() * DUEL_RES_SCALE);
     this.composer.setSize(w, h);
+    if (this.boardReflection) {
+      const cfg = PERF_LEVELS[this.perf.level];
+      this.boardReflection.enabled = cfg.reflection > 0;
+      this.boardReflection.scale = cfg.reflection || 0.5;
+      const size = this.renderer.getDrawingBufferSize(new THREE.Vector2());
+      this.boardReflection.setResolution(size.x, size.y);
+    }
   }
 
   // Adaptive quality: averages real frame times over 1.5 s windows. Two slow windows in a row
@@ -1409,6 +1519,12 @@ export class Arena3D {
   }
 
   setPerfLevel(level) {
+    // Re-allocating render targets mid-fight would itself stutter: apply once the fight ends.
+    if (this.activeAnim) {
+      this._pendingPerfLevel = level;
+      return;
+    }
+    this._pendingPerfLevel = null;
     const p = this.perf;
     p.level = level;
     const cfg = PERF_LEVELS[level];
@@ -1604,7 +1720,7 @@ export class Arena3D {
     while (this.pieceGroup.children.length > 0) {
       const old = this.pieceGroup.children[0];
       this.pieceGroup.remove(old);
-      if (old.userData?.sculpted) disposeChessPiece(old);
+      if (old.userData?.sculpted) this.deferDispose(() => disposeChessPiece(old));
     }
     this.pieceMeshes.clear();
 
@@ -1796,11 +1912,10 @@ export class Arena3D {
     const capW = ev.captured_sq ? this.sqToWorld(ev.captured_sq[0], ev.captured_sq[1]) : toW;
     const checkKingW = ev.check_king_sq ? this.sqToWorld(ev.check_king_sq[0], ev.check_king_sq[1]) : null;
 
-    // Captures and mates are fought by warriors; every other move is the marble piece itself
-    const willDuel = Boolean(ev.is_capture || (ev.is_checkmate && checkKingW));
-    const attackerMesh = willDuel
-      ? this.createWarriorStandee(ev.attacker_color, ev.attacker_start_type, false)
-      : this.createBoardPiece(ev.attacker_color, ev.attacker_start_type, false);
+    // Captures and mates are fought by statue warriors (warriors.js / warriorduel.js)
+    const fight = Boolean(ev.is_capture || (ev.is_checkmate && checkKingW));
+    const fighter = (color, type) => (fight ? this.createWarriorPiece(color, type) : this.createBoardPiece(color, type, false));
+    const attackerMesh = fighter(ev.attacker_color, ev.attacker_start_type);
     attackerMesh.position.set(fromW.x, 0.03, fromW.z);
     this.orientStandeeTowardCamera(attackerMesh);
     this.vfxGroup.add(attackerMesh);
@@ -1810,7 +1925,7 @@ export class Arena3D {
 
     let defenderMesh = null;
     if (ev.is_capture && ev.captured_color && ev.captured_type) {
-      defenderMesh = this.createWarriorStandee(ev.captured_color, ev.captured_type, false);
+      defenderMesh = fighter(ev.captured_color, ev.captured_type);
       defenderMesh.position.set(capW.x, 0.03, capW.z);
       this.orientStandeeTowardCamera(defenderMesh);
       this.vfxGroup.add(defenderMesh);
@@ -1819,7 +1934,7 @@ export class Arena3D {
     let checkKingMesh = null;
     if (ev.is_checkmate && checkKingW) {
       const kingColor = ev.attacker_color === 'white' ? 'black' : 'white';
-      checkKingMesh = this.createWarriorStandee(kingColor, 'king', false);
+      checkKingMesh = fighter(kingColor, 'king');
       checkKingMesh.position.set(checkKingW.x, 0.03, checkKingW.z);
       this.orientStandeeTowardCamera(checkKingMesh);
       this.vfxGroup.add(checkKingMesh);
@@ -1878,7 +1993,8 @@ export class Arena3D {
           royal: true,
         });
       }
-      duel = new DuelDirector(this, {
+      const finalType = isReveal ? 'queen' : (ev.promotion_choice || ev.attacker_start_type);
+      duel = new WarriorDuelDirector(this, {
         attackerMesh,
         attackerType: ev.attacker_start_type,
         signature: isReveal ? 'reveal' : ev.attacker_start_type,
@@ -1886,7 +2002,8 @@ export class Arena3D {
         finalW: toW,
         engagements,
         morphTo: isReveal ? 'queen' : (ev.promotion_choice || null),
-        morph: (old, type) => this.morphFighter(old, type, ev.attacker_color, isReveal),
+        morph: (old, type) => this.morphWarrior(old, type, ev.attacker_color, isReveal),
+        revert: (old) => this.revertWarrior(old, finalType, ev.attacker_color),
         onImpact,
         savedCamPos,
         savedTarget,
@@ -1956,7 +2073,9 @@ export class Arena3D {
   }
 
   finishDuel(anim) {
-    for (const m of anim.duel.meshes()) this.vfxGroup.remove(m);
+    // the director first detaches its pooled crack overlays from the pieces it hands back
+    anim.duel.dispose();
+    for (const m of anim.duel.meshes()) this.disposeMover(m);
     this.camera.position.copy(anim.savedCamPos);
     this.controls.target.copy(anim.savedTarget);
     if (this.camera.fov !== this.baseFov) {
@@ -2023,6 +2142,7 @@ export class Arena3D {
     this.setCombatStageFocus(0, null);
     if (this.duelVignette) this.duelVignette.classList.remove('active');
     this.controls.enabled = false;
+    if (this.activeAnim?.duel) this.activeAnim.duel.dispose();
     this.activeAnim = null;
     this.particles = [];
     this.slashes = [];
@@ -2391,6 +2511,13 @@ export class Arena3D {
         cine.uGrade.value = res.focus;
         cine.uVignette.value = 0.55 * res.focus;
         cine.uAberration.value = 0.0015 * res.focus + 0.012 * res.impact * res.impact;
+        // depth of field focused on the duel
+        cine.uNear.value = this.camera.near;
+        cine.uFar.value = this.camera.far;
+        const fp = (this._dofPoint ||= new THREE.Vector3()).set(res.center.x, 0.45, res.center.z);
+        this.camera.updateMatrixWorld();
+        cine.uFocus.value = Math.max(0.5, -fp.applyMatrix4(this.camera.matrixWorldInverse).z);
+        cine.uDof.value = PERF_LEVELS[this.perf.level].noBlur ? 0 : res.focus;
         if (this.duelVignette && res.focus < 0.6) this.duelVignette.classList.remove('active');
         if (res.done) this.finishDuel(anim);
       } else {
@@ -2587,7 +2714,8 @@ export class Arena3D {
     if (!this.activeAnim || !this.activeAnim.duel) this.shaftAmount = Math.max(0, this.shaftAmount - dt * 3);
     this.shaft.update(dt, this.shaftAmount, this.duelSpot.position, this.duelSpot.target.position);
     this.dust.update(vfxDt);
-    this.fx.update(vfxDt);
+    // staged warm-up effects must outlive their compile (unless a real fight needs the layer)
+    if (!this._prewarming || this.activeAnim) this.fx.update(vfxDt);
 
     this.particles = this.particles.filter((pt) => {
       pt.life -= vfxDt;
@@ -2698,6 +2826,150 @@ export class Arena3D {
     return Boolean(this.selectedSqKey || this.hqCandidateRank >= 0);
   }
 
+  // Compiled shaders are kept for the whole session. Fight effects create and dispose their
+  // materials on every strike; three.js deletes a program when its last material goes, so each
+  // slash, flash and splinter used to recompile its shader mid-fight (100+ ms hitches on D3D).
+  pinCompiledPrograms() {
+    const progs = this.renderer.info.programs;
+    if (!progs || progs.length === this._pinnedProgramCount) return;
+    for (const prog of progs) {
+      if (!prog.hqPinned) {
+        prog.hqPinned = true;
+        prog.usedTimes += 1;
+      }
+    }
+    this._pinnedProgramCount = progs.length;
+  }
+
+  // renderer.compileAsync, minus its crash: its poll assumes every material it compiled still has
+  // a program, and one that doesn't kills the poll (the promise then never settles)
+  compileScene(camera = this.camera) {
+    const r = this.renderer;
+    const pending = r.compile(this.scene, camera);
+    return new Promise((resolve) => {
+      const check = () => {
+        for (const m of pending) {
+          const prog = r.properties.get(m).currentProgram;
+          if (!prog) (this._uncompiled ||= new Set()).add(`${m.type}:${m.name || ''}`);
+          if (!prog || prog.isReady()) pending.delete(m);
+        }
+        if (pending.size === 0) resolve();
+        else setTimeout(check, 10);
+      };
+      check();
+    });
+  }
+
+  schedulePrewarm() {
+    if (this._prewarmStarted) return;
+    this._prewarmStarted = true;
+    const run = () => this.prewarmFights().catch((err) => console.warn('Fight warm-up skipped', err));
+    if (window.requestIdleCallback) window.requestIdleCallback(run, { timeout: 2500 });
+    else setTimeout(run, 800);
+  }
+
+  // The first capture used to freeze for seconds: ~50 shaders (warrior cards, effects, the
+  // off-screen variants of every material for the bloom/film pipeline) compiled and a dozen
+  // large textures uploaded at the moment of the first strike. This rehearses all of that
+  // quietly after the hall has loaded: textures upload a few per frame, shaders compile in
+  // parallel (KHR_parallel_shader_compile) from a staging set hidden under the board.
+  async prewarmFights() {
+    const r = this.renderer;
+    const nextFrame = () => new Promise((res) => requestAnimationFrame(() => res()));
+    const waitIdle = async () => {
+      while (this.activeAnim || this.dragActive) await new Promise((res) => setTimeout(res, 250));
+    };
+
+    await waitIdle();
+    const stage = new THREE.Group();
+    stage.position.set(0, -4, 0); // below the hall floor (-0.8): never visible
+    // marble fighters for both armies, a non-combatant fading out behind the fight, and one
+    // break of each kind (solid fragments, fading fragments, fracture overlay)
+    const pieces = [];
+    const warmups = [];
+    for (const c of ['white', 'black']) {
+      const piece = this.createBoardPiece(c, c === 'white' ? 'rook' : 'knight', false);
+      piece.position.x = c === 'white' ? -0.6 : 0.6;
+      stage.add(piece);
+      pieces.push(piece);
+    }
+    const fadingPiece = this.createBoardPiece('white', 'queen', true);
+    this.setStandeeOpacity(fadingPiece, 0.5);
+    stage.add(fadingPiece);
+    pieces.push(fadingPiece);
+    // statue warriors: cloaked king (double-sided cloak, steel blade), mounted knight with shield,
+    // and a fading one (dropped weapons fade out with the debris)
+    const warriors = [];
+    for (const [c, t, x] of [['white', 'king', -1.8], ['black', 'knight', 1.8], ['black', 'bishop', 0]]) {
+      const w = this.createWarriorPiece(c, t);
+      w.position.set(x, 0, 1.2);
+      stage.add(w);
+      warriors.push(w);
+    }
+    const fadingWarrior = warriors[2];
+    for (const m of [...fadingWarrior.userData.fadeMaterials, fadingWarrior.userData.steel]) {
+      m.transparent = true;
+      m.opacity = 0.5;
+    }
+    this.scene.add(stage);
+    stage.updateMatrixWorld(true);
+    for (const piece of [...pieces.slice(0, 2), warriors[0]]) warmups.push(stageMarbleWarmup(stage, piece));
+    r.initTexture(getCrackTexture());
+    // where the stone sits in each piece (what its fragments are cut from), measured once now
+    for (const t of ['pawn', 'knight', 'bishop', 'rook', 'queen', 'king']) {
+      const probe = this.createBoardPiece('white', t, false);
+      getVolumeProfile(probe);
+      disposeChessPiece(probe);
+    }
+
+    // one of every fight effect, parked under the board for the duration
+    const fxY = this.fx.group.position.y;
+    this.fx.group.position.y = -0.6;
+    const p = new THREE.Vector3(0, 0.5, 0);
+    const axis = new THREE.Vector3(1, 0, 0);
+    this.fx.spawnDecal(0, 0, 'crack');
+    this.fx.spawnDecal(0, 0, 'scorch');
+    this.fx.spawnDecal(0, 0, 'skid');
+    this.fx.spawnLightRing(0, 0);
+    this.fx.spawnFlash(p);
+    this.dust.emit(0, -0.6, 0, 1, { life: 0.05 });
+    this.sparks.emit(new THREE.Vector3(0, -0.6, 0), axis, 1, { life: 0.05 });
+
+    try {
+      // on-screen variants
+      this._prewarming = true;
+      const onScreen = this.compileScene();
+      // off-screen (HDR, untonemapped) variants used while bloom/film grading is on
+      const prevTarget = r.getRenderTarget();
+      r.setRenderTarget(this.composer.renderTarget1);
+      const offScreen = this.compileScene();
+      r.setRenderTarget(prevTarget);
+      const mirrored = this.boardReflection
+        ? this.boardReflection.compileVariants((cam) => this.compileScene(cam))
+        : Promise.resolve();
+      const timeout = new Promise((res) => setTimeout(res, 10000));
+      await Promise.race([Promise.all([onScreen, offScreen, mirrored]), timeout]);
+      await waitIdle();
+      // the post passes themselves, plus shadow-depth shaders for the fighters: one hidden
+      // composer frame (immediately overdrawn by the normal frame) with a shadow refresh
+      this._composerWarmFrames = 1;
+      this.shadowHoldFrames = Math.max(this.shadowHoldFrames, 2);
+      await nextFrame();
+      await nextFrame();
+    } finally {
+      this.pinCompiledPrograms();
+      this._prewarming = false;
+      for (const fn of this._pendingDisposals?.splice(0) || []) fn();
+      this.fx.clear();
+      this.fx.group.position.y = fxY;
+      this.scene.remove(stage);
+      for (const w of warmups) w.dispose();
+      for (const piece of [...pieces, ...warriors]) disposeChessPiece(piece);
+      this.shadowHoldFrames = Math.max(this.shadowHoldFrames, 2);
+      this.fightsPrewarmed = true;
+    }
+  }
+
   // three.js draws a transparent double-sided material as two passes (back faces, then front),
   // flipping material.side and flagging needsUpdate twice per object per frame. With the HQ
   // rings, fight cards and FX that cost ~20 ms of CPU a frame. Every such surface here is a
@@ -2724,6 +2996,7 @@ export class Arena3D {
     this.lastFrameTime = now;
     this.elapsedTotal += dt;
     this.updatePerfGovernor(rawMs);
+    if (this._pendingPerfLevel != null && !this.activeAnim) this.setPerfLevel(this._pendingPerfLevel);
 
     this.updateAnimation(dt);
     this.controls.update();
@@ -2740,10 +3013,18 @@ export class Arena3D {
       this.renderer.shadowMap.needsUpdate = true;
     }
     this.forceSinglePassTransparents();
+    this.boardReflection?.setDuel(this.bloomPass.strength > 0.02);
     if (this.bloomPass.strength > 0.02) {
       this.composer.render(dt);
+    } else if (this._composerWarmFrames > 0) {
+      this._composerWarmFrames -= 1;
+      this.bloomPass.strength = 0.03;
+      this.composer.render(dt);
+      this.bloomPass.strength = 0;
+      this.renderer.render(this.scene, this.camera);
     } else {
       this.renderer.render(this.scene, this.camera);
     }
+    this.pinCompiledPrograms();
   }
 }

@@ -288,6 +288,92 @@ class CombatAudio {
     this._ring(t + 0.03, 520, { ratios: [1, 2.76, 5.4], decay: 0.5, gain: 0.06 });
   }
 
+  // ---- Marble battles: stone striking stone, fracturing and raining onto the board ----
+
+  // Polished marble base set down on the board: a bright click over a small body
+  playTap() {
+    const t = this._now();
+    if (t === null) return;
+    this._ring(t, 2500 + Math.random() * 600, { ratios: [1, 2.41, 4.1], decay: 0.05, gain: 0.05, wet: 0.3 });
+    this._thump(t, 260, 120, 0.05, 0.14);
+    this._noise(t, 0.02, { type: 'highpass', freq: 3000, gain: 0.08, attack: 0.001, wet: 0.2 });
+  }
+
+  // A heavy piece landing after a bound or a throw
+  playLand() {
+    const t = this._now();
+    if (t === null) return;
+    this._thump(t, 150, 48, 0.2, 0.5);
+    this._noise(t, 0.12, { type: 'lowpass', freq: 900, gain: 0.26, attack: 0.002, wet: 0.4 });
+    this._ring(t, 1900 + Math.random() * 400, { ratios: [1, 2.3, 3.7], decay: 0.07, gain: 0.05 });
+  }
+
+  // Stone dragged across stone: a gritty scrape that drops in pitch as it brakes
+  playSlide() {
+    const t = this._now();
+    if (t === null) return;
+    this._noise(t, 0.38, { type: 'bandpass', freq: 1300, freqEnd: 380, Q: 1.6, gain: 0.16, attack: 0.03, wet: 0.3 });
+    this._noise(t, 0.3, { type: 'lowpass', freq: 260, gain: 0.18, attack: 0.03, wet: 0.2 });
+  }
+
+  // Marble knocking marble: hard, short and glassy, with a chip of grit
+  playKnock() {
+    const t = this._now();
+    if (t === null) return;
+    this._noise(t, 0.018, { type: 'highpass', freq: 2600, gain: 0.5, attack: 0.001, wet: 0.5 });
+    this._ring(t, 1500 + Math.random() * 300, { ratios: [1, 2.17, 3.62, 5.1], decay: 0.12, gain: 0.09 });
+    this._thump(t, 210, 85, 0.1, 0.4);
+    for (let i = 0; i < 3; i++) {
+      this._noise(t + 0.03 + Math.random() * 0.1, 0.015, { type: 'bandpass', freq: 3500 + Math.random() * 2500, Q: 3, gain: 0.05 });
+    }
+  }
+
+  // The blow that breaks it: a sharp report and the deep crunch of the stone giving way
+  playCrack() {
+    const t = this._now();
+    if (t === null) return;
+    this._noise(t, 0.025, { type: 'highpass', freq: 2000, gain: 0.6, attack: 0.001, wet: 0.7 });
+    this._noise(t + 0.004, 0.12, { type: 'bandpass', freq: 2400, freqEnd: 700, Q: 1.1, gain: 0.32, attack: 0.002 });
+    this._ring(t, 980 + Math.random() * 200, { ratios: [1, 2.6, 4.4], decay: 0.1, gain: 0.07 });
+    this._thump(t, 180, 55, 0.24, 0.55);
+  }
+
+  // Stone bursting apart, then the fragments rain down and skitter across the board,
+  // dense at first and thinning out (like a real cascade)
+  playShatter(royal = false) {
+    const t = this._now();
+    if (t === null) return;
+    this._thump(t, royal ? 95 : 120, 32, royal ? 0.8 : 0.5, royal ? 0.75 : 0.55);
+    this._noise(t, royal ? 0.7 : 0.45, { type: 'lowpass', freq: 520, gain: royal ? 0.45 : 0.34, attack: 0.003 });
+    this._noise(t, 0.2, { type: 'bandpass', freq: 1800, freqEnd: 600, Q: 0.8, gain: 0.25, attack: 0.002, wet: 0.6 });
+    const count = royal ? 30 : 20;
+    for (let i = 0; i < count; i++) {
+      const k = i / count;
+      const at = t + 0.05 + Math.pow(k, 1.7) * (royal ? 1.0 : 0.75) + Math.random() * 0.03;
+      const g = (0.06 + Math.random() * 0.06) * (1 - 0.7 * k);
+      this._noise(at, 0.014 + Math.random() * 0.02, { type: 'bandpass', freq: 1800 + Math.random() * 4800, Q: 2.5, gain: g, attack: 0.001, wet: 0.5 });
+      if (Math.random() < 0.45) {
+        this._ring(at, 2200 + Math.random() * 2600, { ratios: [1, 2.3, 3.9], decay: 0.04 + Math.random() * 0.05, gain: g * 0.55, wet: 0.4 });
+      }
+    }
+  }
+
+  // A big fragment hitting the board
+  playRubble() {
+    const t = this._now();
+    if (t === null) return;
+    this._thump(t, 190 + Math.random() * 60, 80, 0.06, 0.12 + Math.random() * 0.06);
+    this._ring(t, 2000 + Math.random() * 1800, { ratios: [1, 2.5, 4.2], decay: 0.05, gain: 0.04, wet: 0.3 });
+  }
+
+  // A toppling king grinding over the edge of its base
+  playTip() {
+    const t = this._now();
+    if (t === null) return;
+    this._noise(t, 0.55, { type: 'bandpass', freq: 420, freqEnd: 900, Q: 2.2, gain: 0.16, attack: 0.08, wet: 0.5 });
+    this._thump(t, 70, 40, 0.5, 0.25);
+  }
+
   // Duel stages emitted by the DuelDirector
   playStage(stage) {
     switch (stage) {
@@ -305,6 +391,15 @@ class CombatAudio {
       case 'fall': this.playFall(); break;
       case 'clatter': this.playClatter(); break;
       case 'crown': this.playCrown(); break;
+      case 'tap': this.playTap(); break;
+      case 'land': this.playLand(); break;
+      case 'slide': this.playSlide(); break;
+      case 'knock': this.playKnock(); break;
+      case 'crack': this.playCrack(); break;
+      case 'shatter': this.playShatter(false); break;
+      case 'royal-shatter': this.playShatter(true); break;
+      case 'rubble': this.playRubble(); break;
+      case 'tip': this.playTip(); break;
       default: break;
     }
   }
@@ -1235,7 +1330,7 @@ class HiddenQueen3DApp {
 
     const blackLabel =
       g.game_mode === 'ai'
-        ? `Black (AI: ${g.difficulty.charAt(0).toUpperCase() + g.difficulty.slice(1)})`
+        ? `Black (Engine: ${g.difficulty.charAt(0).toUpperCase() + g.difficulty.slice(1)})`
         : 'Black (Player 2)';
     const whiteLabel = g.game_mode === 'ai' ? 'White (You)' : 'White (Player 1)';
 
@@ -1250,8 +1345,8 @@ class HiddenQueen3DApp {
 
     // Sync mobile compact HUDs
     if (this.els.topPlayerNameMobile) {
-      const mTop = topColor === 'black' ? (g.game_mode === 'ai' ? 'Black AI' : 'Black P2') : 'White';
-      const mBot = bottomColor === 'white' ? (g.game_mode === 'ai' ? 'White' : 'White P1') : (g.game_mode === 'ai' ? 'Black AI' : 'Black P2');
+      const mTop = topColor === 'black' ? (g.game_mode === 'ai' ? 'Black Engine' : 'Black P2') : 'White';
+      const mBot = bottomColor === 'white' ? (g.game_mode === 'ai' ? 'White' : 'White P1') : (g.game_mode === 'ai' ? 'Black Engine' : 'Black P2');
       this.els.topPlayerNameMobile.textContent = mTop;
       this.els.bottomPlayerNameMobile.textContent = mBot;
       this.els.topHudMobile.querySelector('.army-dot').className = `army-dot army-${topColor}`;
@@ -1262,8 +1357,8 @@ class HiddenQueen3DApp {
 
     this.els.engineBadgeDesktop.textContent = `${g.engine} • ${g.difficulty_label}`;
     this.els.engineBadgeMobile.textContent = `${g.engine} • ${g.difficulty}`;
-    this.els.btnMode.textContent = g.game_mode === 'ai' ? 'Mode: vs AI' : 'Mode: 2-Player';
-    this.els.btnDifficulty.textContent = `AI: ${g.difficulty.charAt(0).toUpperCase() + g.difficulty.slice(1)}`;
+    this.els.btnMode.textContent = g.game_mode === 'ai' ? 'Mode: vs Engine' : 'Mode: 2-Player';
+    this.els.btnDifficulty.textContent = `Engine: ${g.difficulty.charAt(0).toUpperCase() + g.difficulty.slice(1)}`;
     const activePlay = g.state === 'PLAYING';
     this.els.btnOfferDraw.disabled = !activePlay;
     this.els.btnOfferDraw.style.opacity = activePlay ? '1' : '0.5';

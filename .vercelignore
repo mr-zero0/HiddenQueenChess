@@ -11,4 +11,6 @@ __pycache__/
 .git/
 .vercel/
 README.md
+REALISM_ASSETS.md
+tools/
 screenshot*

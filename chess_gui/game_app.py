@@ -93,8 +93,8 @@ class GameApp:
         self.btn_new = Button(pygame.Rect(x1, 460, btn_w, btn_h), "New Game", self.font_bold, self.start_new_game)
         self.btn_undo = Button(pygame.Rect(x2, 460, btn_w, btn_h), "Undo Move", self.font_bold, self.undo_move)
 
-        self.btn_mode = Button(pygame.Rect(x1, 500, btn_w, btn_h), "Mode: vs AI", self.font_bold, self.toggle_mode)
-        self.btn_diff = Button(pygame.Rect(x2, 500, btn_w, btn_h), "AI: Medium", self.font_bold, self.cycle_difficulty)
+        self.btn_mode = Button(pygame.Rect(x1, 500, btn_w, btn_h), "Mode: vs Engine", self.font_bold, self.toggle_mode)
+        self.btn_diff = Button(pygame.Rect(x2, 500, btn_w, btn_h), "Engine: Medium", self.font_bold, self.cycle_difficulty)
 
         self.btn_flip = Button(pygame.Rect(x1, 540, btn_w, btn_h), "Flip Board", self.font_bold, self.toggle_flip)
         self.btn_auto_hq = Button(pygame.Rect(x2, 540, btn_w, btn_h), "Auto-Pick HQ", self.font_bold, self.auto_pick_hq)
@@ -125,7 +125,7 @@ class GameApp:
 
     def toggle_mode(self):
         self.game_mode = 'pvp' if self.game_mode == 'ai' else 'ai'
-        self.btn_mode.text = "Mode: 2-Player" if self.game_mode == 'pvp' else "Mode: vs AI"
+        self.btn_mode.text = "Mode: 2-Player" if self.game_mode == 'pvp' else "Mode: vs Engine"
         self.notification.show(f"Game Mode: {'2-Player Local' if self.game_mode == 'pvp' else 'Player vs Computer'}", ACCENT_BLUE)
         self.start_new_game()
 
@@ -135,8 +135,8 @@ class GameApp:
         new_diff = diff_order[(curr_idx + 1) % len(diff_order)]
         self.difficulty = new_diff
         self.ai.set_difficulty(new_diff)
-        diff_names = {'easy': 'AI: Easy', 'medium': 'AI: Medium', 'hard': 'AI: Hard'}
-        self.btn_diff.text = diff_names.get(new_diff, 'AI: Medium')
+        diff_names = {'easy': 'Engine: Easy', 'medium': 'Engine: Medium', 'hard': 'Engine: Hard'}
+        self.btn_diff.text = diff_names.get(new_diff, 'Engine: Medium')
         self.notification.show(f"Difficulty set to: {DIFFICULTY_LEVELS[new_diff]['name']}", ACCENT_BLUE, 2.5)
 
     def cycle_theme(self):
@@ -686,7 +686,7 @@ class GameApp:
         pygame.draw.rect(self.screen, PANEL_BG, b_rect, border_radius=8)
         pygame.draw.rect(self.screen, b_color, b_rect, width=2 if b_active else 1, border_radius=8)
 
-        b_name = f"Black ({'AI: ' + self.difficulty.capitalize() if self.game_mode == 'ai' else 'Player 2'})"
+        b_name = f"Black ({'Engine: ' + self.difficulty.capitalize() if self.game_mode == 'ai' else 'Player 2'})"
         self.screen.blit(self.font_bold.render(b_name, True, TEXT_WHITE), (722, 108))
         b_time_str = self.chess_clock.format_time(self.chess_clock.black_time)
         b_time_surf = self.font_timer.render(b_time_str, True, ACCENT_GOLD if b_active else TEXT_MUTED)

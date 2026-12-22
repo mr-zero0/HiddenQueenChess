@@ -410,12 +410,6 @@ def apply_move_to_session(sess: GameSession, move: Move) -> dict:
     event["is_checkmate"] = False
 
     banner = None
-    if move.reveals_hidden_queen:
-        owner = "White" if move.piece.color == "white" else "Black"
-        banner = {"text": f"AMBUSH! {owner}'s Hidden Queen Revealed!", "tone": "gold"}
-    elif event["is_check"]:
-        banner = {"text": "CHECK!", "tone": "red"}
-
     is_over, reason = sess.board.is_game_over()
     if is_over:
         sess.state = "GAME_OVER"

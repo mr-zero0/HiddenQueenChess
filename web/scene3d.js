@@ -2272,7 +2272,6 @@ export class Arena3D {
     this.impactLight.intensity = 8.5;
     this.shakeIntensity = isCheckmate ? 0.13 : 0.075;
     this.shakeTimer = isCheckmate ? 0.32 : 0.18;
-    this.spawnCallout(kx, 1.52, kz, isCheckmate ? 'CHECKMATE!' : 'CHECK!', isCheckmate ? '#ffd84d' : '#ff6b6b');
   }
 
   applyEventCamera(anim, p) {

@@ -1241,6 +1241,10 @@ class HiddenQueen3DApp {
     if (data.banner) {
       this.els.statusBanner.textContent = data.banner.text;
       this.els.statusBanner.className = `status-banner tone-${data.banner.tone || 'gold'}`;
+    } else if (data.state === 'PLAYING') {
+      this.lastLiveBanner = null;
+      this.els.statusBanner.textContent = '';
+      this.els.statusBanner.className = 'status-banner hidden';
     }
 
     if (data.state === 'GAME_OVER') {

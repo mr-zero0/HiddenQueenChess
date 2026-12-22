@@ -821,19 +821,23 @@ export class MarbleDuelDirector {
     this.fadeStart = this.walk.start + 0.1;
     this.endTime = this.cameraReturn.end;
 
-    // Speed ramps: brief freeze on contact (hitstop, in real time), then slow motion through
-    // the break and ease back to full speed, like a high-speed camera cut
+    // Speed ramps: brief freeze on contact (hitstop, in real time), then dramatic slow motion
+    // through the killing blow & fracture before easing smoothly back to full speed
     for (const eng of this.engs) {
-      const slow = eng.royal ? 0.42 : eng.fx === 'ram' ? 0.3 : 0.24;
-      const len = eng.royal ? 0.5 : eng.fx === 'ram' ? 0.3 : 0.2;
+      const slow = eng.royal ? 0.24 : eng.fx === 'ram' ? 0.26 : 0.22;
+      const len = eng.royal ? 0.62 : eng.fx === 'ram' ? 0.38 : 0.3;
       eng.slowMo = { start: eng.finalHit, end: eng.finalHit + len, scale: slow };
       this.ramps.push(eng.slowMo);
     }
+    this.motionBlur = 0;
+    this.blurDir = new THREE.Vector2(1, 0);
     this.events.sort((a, b) => a.time - b.time);
   }
 
   _emit(stage) {
-    if (this.cfg.onImpact) this.cfg.onImpact(stage);
+    if (!this.cfg.onImpact) return;
+    const piece = this.morphed && this.cfg.morphTo ? this.cfg.morphTo : this.attackerType;
+    this.cfg.onImpact(stage, piece, Boolean(this.isReveal));
   }
 
   _contact(eng, height) {
@@ -876,6 +880,7 @@ export class MarbleDuelDirector {
     this.hitstop = heavy ? 0.1 : 0.08;
     this.trauma = Math.min(1, this.trauma + (heavy ? 0.8 : 0.62));
     this.bloom = Math.min(1.2, this.bloom + 0.55);
+    this.motionBlur = Math.max(this.motionBlur, heavy ? 0.72 : 0.55);
     this.fovPunch.velocity -= heavy ? 50 : 36;
     this._kickCamera(eng.axis, heavy ? 0.16 : 0.12);
     this._emit('crack');
@@ -910,7 +915,8 @@ export class MarbleDuelDirector {
         a.fx.spawnDecal(p.x - eng.axis.x * 0.2, p.z - eng.axis.z * 0.2, 'skid', { size: 1.1, rotation: Math.atan2(-eng.axis.z, eng.axis.x), opacity: 0.7 });
         a.dust.emit(this.attacker.position.x, 0.03, this.attacker.position.z, 12, { spread: 0.3, speed: 1.5, size: 0.42, life: 1.0, dir: eng.axis });
         this.fovPunch.velocity -= 16;
-        this._emit('quake');
+        // Knight's lance shatters with wood splinters; Rook's hammer lands like a quake
+        this._emit(this.attackerType === 'knight' ? 'splinter' : 'quake');
         break;
       case 'stomp':
       case 'crush':
@@ -1096,6 +1102,7 @@ export class MarbleDuelDirector {
 
     this.trauma = Math.max(0, this.trauma - realDt * 1.6);
     this.bloom = Math.max(0, this.bloom - realDt * 3.0);
+    this.motionBlur = Math.max(0, this.motionBlur - realDt * 4.8);
     const fadeIn = clamp01(this.t / 0.2);
     const fadeOut = 1 - clamp01((this.t - this.cameraReturn.start) / (this.cameraReturn.end - this.cameraReturn.start));
     this.focus = Math.min(fadeIn, fadeOut);
@@ -1104,7 +1111,16 @@ export class MarbleDuelDirector {
     const done = this.t >= this.endTime && debrisGone;
     const seg = this._segment();
     const center = (seg.eng || this.engs[this.engs.length - 1]).center;
-    return { done, timeScale: scale, focus: this.focus, center, impact: this.trauma, bloom: 0.16 * this.focus + this.bloom * 0.42 };
+    return {
+      done,
+      timeScale: scale,
+      focus: this.focus,
+      center,
+      impact: this.trauma,
+      bloom: 0.16 * this.focus + this.bloom * 0.42,
+      motionBlur: this.motionBlur * this.focus,
+      blurDir: this.blurDir,
+    };
   }
 
   meshes() {
@@ -1312,12 +1328,16 @@ export class MarbleDuelDirector {
       const settle = easeOutCubic(clamp01((this.t - eng.exchange.start) / 0.12));
       pos.lerpVectors(this.camFrom.pos, pos, settle);
       target.lerpVectors(this.camFrom.target, target, settle);
-      // through the slow-motion break the camera drifts around the impact, like a dolly move
+      // through the slow-motion killing blow: tight camera push-in + subtle orbit around the impact
       if (this.t > eng.finalHit) {
         const o = easeInOutCubic(clamp01((this.t - eng.finalHit) / 0.55));
         const ang = 0.32 * o * (eng.side.dot(this.tmpV.crossVectors(UP, eng.axis)) > 0 ? 1 : -1);
         const rel = pos.clone().sub(target).applyAxisAngle(UP, ang);
         pos.copy(target).add(rel);
+        const pushPhase = clamp01((this.t - eng.finalHit) / (eng.royal ? 0.65 : 0.45));
+        const pushEase = Math.sin(pushPhase * Math.PI * 0.5);
+        pos.lerp(target, (eng.royal ? 0.26 : 0.18) * pushEase);
+        fov -= (eng.royal ? 4.5 : 3.0) * pushEase;
         pos.y -= 0.1 * o;
         if (eng.body && eng.body.kind === 'fly' && !eng.broken) target.lerp(eng.mesh.position, 0.35);
       }

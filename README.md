@@ -55,7 +55,8 @@ In **Hidden Queen Chess**, each player secretly designates one of their 8 pawns 
   - During captures and checkmates, marble pieces come alive as articulated statue warriors (footman pawn, mounted knight, war priest bishop, tower guard rook, sword maiden queen, and crowned king) solved with two-bone IK so hands stay on weapons/shields and feet stay planted.
   - Attacks trade parries with sparks and steel rings before a slow-motion finishing blow sends cracks racing across the stone, shatters the victim into physics-driven 3D marble fragments, and drops loose weapons and shields that bounce and clatter across the board.
   - Depth of field, volumetric light shafts, film grain, filmic colour grade, lens vignette, impact chromatic aberration, and bloom post-processing run during duels.
-  - Synthesised Web Audio foley covers both steel combat (rings, whooshes, armour clatter) and marble combat (taps, lands, slides, knocks, cracks, shatters, rubble, tipping).
+  - Synthesised Web Audio foley with distinct profiles per piece (moves, castling, steel clashes, impacts, cracks, shatters, rubble, and Hidden Queen reveals), plus optional recorded SFX and hall IR support via `web/audio/manifest.json`.
+  - Optional sculpted glTF warrior model drop-in via `web/models/manifest.json` (`GLTFLoader` vendored), with built-in procedural two-bone IK statue warriors as the default.
   - **Checkmate Royal Final Duel**: Checkmate chains straight from any blocker into a final duel against the enemy King.
   - Background shader/reflection pre-warming eliminates first-capture hitches.
 - **Event-Distinct Camera Director**: Distinct camera motions for quiet pawn strides, knight leaps, diagonal bishop orbits, heavy rook dollies, royal queen cranes, castling panoramas, profile-shot capture duels, and check whip-pans onto the threatened King.

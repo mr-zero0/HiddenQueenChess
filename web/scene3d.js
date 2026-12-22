@@ -27,7 +27,7 @@ import {
 import { createMaterialLibrary } from '/static/materials.js';
 import { createChessPiece, disposeChessPiece } from '/static/pieces.js';
 import { getCrackTexture, getVolumeProfile, stageMarbleWarmup } from '/static/marbleduel.js';
-import { createWarrior } from '/static/warriors.js';
+import { createWarrior, loadWarriorModels } from '/static/warriors.js';
 import { BoardReflection, addContactShadow, enableReflection, loadEnvironmentHDRI } from '/static/realism.js';
 import { WarriorDuelDirector } from '/static/warriorduel.js';
 
@@ -47,11 +47,11 @@ const DUEL_RES_SCALE = 0.8;
 const PERF_SLOW_MS = 24; // below ~42 fps
 const PERF_FAST_MS = 18; // vsync-bound at 60 Hz
 const PERF_LEVELS = [
-  { resScale: 1, noBlur: false, shadowSize: 2048, torchLights: true, reflection: 0.5 },
-  { resScale: 0.88, noBlur: false, shadowSize: 2048, torchLights: false, reflection: 0.4 },
-  { resScale: 0.76, noBlur: true, shadowSize: 1024, torchLights: false, reflection: 0 },
-  { resScale: 0.64, noBlur: true, shadowSize: 1024, torchLights: false, reflection: 0 },
-  { resScale: 0.52, noBlur: true, shadowSize: 1024, torchLights: false, reflection: 0 },
+  { resScale: 1, noBlur: false, shadowSize: 2048, torchLights: true, reflection: 0.5, godRays: true, ao: true },
+  { resScale: 0.88, noBlur: false, shadowSize: 2048, torchLights: false, reflection: 0.4, godRays: true, ao: true },
+  { resScale: 0.76, noBlur: true, shadowSize: 1024, torchLights: false, reflection: 0, godRays: false, ao: false },
+  { resScale: 0.64, noBlur: true, shadowSize: 1024, torchLights: false, reflection: 0, godRays: false, ao: false },
+  { resScale: 0.52, noBlur: true, shadowSize: 1024, torchLights: false, reflection: 0, godRays: false, ao: false },
 ];
 const CAMERA_MAX_Z = 18.2;
 const CAMERA_MAX_Y = 14.4;
@@ -442,11 +442,16 @@ export class Arena3D {
           prev?.dispose?.();
         }
         if (this.activeAnim?.duel) this.hall.setFocus(1);
-        if (!PERF_LEVELS[this.perf.level].torchLights) this.hall.setTorchLights(false);
+        const perfCfg = PERF_LEVELS[this.perf.level];
+        if (!perfCfg.torchLights) this.hall.setTorchLights(false);
+        this.hall.setAtmosphere?.({ godRays: perfCfg.godRays, ao: perfCfg.ao });
         this.boardReflection?.enableLights();
         // a real photographed environment, when installed, replaces the captured hall lighting
         loadEnvironmentHDRI(this.renderer, this.scene)
           .catch((err) => console.warn('Environment HDRI not loaded', err));
+        // optional sculpted glTF warrior models from /static/models/manifest.json
+        loadWarriorModels()
+          .catch((err) => console.warn('Warrior glTF models not loaded', err));
         this.schedulePrewarm();
       })
       .catch((err) => console.error('Throne hall failed to load', err));
@@ -1538,6 +1543,7 @@ export class Arena3D {
       this.renderer.shadowMap.needsUpdate = true;
     }
     if (this.hall?.setTorchLights) this.hall.setTorchLights(cfg.torchLights);
+    this.hall?.setAtmosphere?.({ godRays: cfg.godRays, ao: cfg.ao });
     this.applyRenderResolution();
     p.warmupMs = 600; // let the new resolution settle before judging it
   }
@@ -2518,6 +2524,9 @@ export class Arena3D {
         this.camera.updateMatrixWorld();
         cine.uFocus.value = Math.max(0.5, -fp.applyMatrix4(this.camera.matrixWorldInverse).z);
         cine.uDof.value = PERF_LEVELS[this.perf.level].noBlur ? 0 : res.focus;
+        // brief directional motion blur during fast weapon swings (higher quality tiers only)
+        cine.uMotionBlur.value = PERF_LEVELS[this.perf.level].noBlur ? 0 : (res.motionBlur || 0);
+        if (res.blurDir) cine.uBlurDir.value.copy(res.blurDir);
         if (this.duelVignette && res.focus < 0.6) this.duelVignette.classList.remove('active');
         if (res.done) this.finishDuel(anim);
       } else {

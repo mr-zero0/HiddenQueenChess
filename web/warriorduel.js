@@ -223,6 +223,7 @@ export class WarriorDuelDirector extends MarbleDuelDirector {
     this.loose = [];
     this.gaitW = 0;
     this.prevPos = this.attacker.position.clone();
+    this._prevTipNdc = null;
     this.horsePhase = 0;
     this._lastContact = null;
     // the pieces come alive: a breath of marble dust as each statue stirs
@@ -431,6 +432,24 @@ export class WarriorDuelDirector extends MarbleDuelDirector {
       P.lean += 0.1 * w;
     }
     rig.apply(P);
+    // Track weapon-tip velocity in screen space to drive brief directional swing motion blur
+    if (seg.kind === 'exchange' && dt > 1e-4 && this.attacker.userData.rig?.weapon) {
+      const tipW = weaponPoint(this.attacker, 'tip');
+      tipW.project(this.arena.camera);
+      if (this._prevTipNdc) {
+        const dx = tipW.x - this._prevTipNdc.x;
+        const dy = tipW.y - this._prevTipNdc.y;
+        const spd = Math.hypot(dx, dy) / dt;
+        if (spd > 2.2) {
+          this.blurDir.set(dx, dy).normalize();
+          const amt = clamp((spd - 2.2) / 7.5, 0, 0.85);
+          this.motionBlur = Math.max(this.motionBlur, amt);
+        }
+      }
+      (this._prevTipNdc ||= new THREE.Vector3()).copy(tipW);
+    } else {
+      this._prevTipNdc = null;
+    }
   }
 
   _poseVictims(dt) {

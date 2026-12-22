@@ -17,7 +17,10 @@ class CombatAudio {
     this.ctx = null;
     this.master = null;
     this.reverbSend = null;
+    this.convolver = null;
     this.noiseBuffer = null;
+    this.samples = new Map();
+    this._samplesPromise = null;
   }
 
   ensureCtx() {
@@ -61,6 +64,7 @@ class CombatAudio {
     }
     const verb = ctx.createConvolver();
     verb.buffer = ir;
+    this.convolver = verb;
     this.reverbSend = ctx.createGain();
     this.reverbSend.gain.value = 0.22;
     this.reverbSend.connect(verb);
@@ -70,6 +74,70 @@ class CombatAudio {
     this.noiseBuffer = ctx.createBuffer(1, nLen, ctx.sampleRate);
     const nd = this.noiseBuffer.getChannelData(0);
     for (let i = 0; i < nLen; i++) nd[i] = Math.random() * 2 - 1;
+    this._loadRecordedSamples();
+  }
+
+  // Optional real recorded SFX & stone-hall impulse response from /static/audio/manifest.json.
+  // Manifest format: { "hallIr": "hall_ir.wav", "parry": ["parry_01.ogg", "parry_02.ogg"], "parry_queen": "queen_parry.ogg", ... }
+  _loadRecordedSamples() {
+    if (this._samplesPromise) return this._samplesPromise;
+    this._samplesPromise = (async () => {
+      let manifest;
+      try {
+        const res = await fetch('/static/audio/manifest.json');
+        if (!res.ok) return;
+        manifest = await res.json();
+      } catch {
+        return;
+      }
+      if (!manifest || typeof manifest !== 'object') return;
+      const decode = async (file) => {
+        const r = await fetch(`/static/audio/${file}`);
+        if (!r.ok) return null;
+        return this.ctx.decodeAudioData(await r.arrayBuffer());
+      };
+      if (typeof manifest.hallIr === 'string' && this.convolver) {
+        try {
+          const irBuf = await decode(manifest.hallIr);
+          if (irBuf) this.convolver.buffer = irBuf;
+        } catch (err) {
+          console.warn('Hall IR failed to load:', err);
+        }
+      }
+      for (const [key, val] of Object.entries(manifest)) {
+        if (key === 'hallIr') continue;
+        const files = Array.isArray(val) ? val : (typeof val === 'string' ? [val] : []);
+        const buffers = [];
+        for (const f of files) {
+          try {
+            const buf = await decode(f);
+            if (buf) buffers.push(buf);
+          } catch (err) {
+            console.warn(`Audio sample failed (${key}):`, f, err);
+          }
+        }
+        if (buffers.length) this.samples.set(key, buffers);
+      }
+    })();
+    return this._samplesPromise;
+  }
+
+  _playSample(keys, at, { gain = 0.75, wet = 0.45, rate = 1, jitter = 0.05 } = {}) {
+    for (const k of keys) {
+      const list = this.samples.get(k);
+      if (!list || !list.length) continue;
+      const buf = list[Math.floor(Math.random() * list.length)];
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      src.playbackRate.value = Math.max(0.5, rate * (1 + (Math.random() - 0.5) * jitter));
+      const g = this.ctx.createGain();
+      g.gain.value = gain;
+      src.connect(g);
+      this._out(g, wet);
+      src.start(at);
+      return true;
+    }
+    return false;
   }
 
   _out(node, wet = 1) {
@@ -147,35 +215,169 @@ class CombatAudio {
     return ctx ? ctx.currentTime + 0.005 : null;
   }
 
-  playMove() {
+  playMove(ev = null) {
     const t = this._now();
     if (t === null) return;
-    this._noise(t, 0.07, { type: 'lowpass', freq: 700, gain: 0.16, wet: 0.3 });
-    this._thump(t, 140, 70, 0.08, 0.18);
+    if (ev?.is_castling) {
+      // Twin stone-slide rumble + two locking marble clicks (King + Rook)
+      this._noise(t, 0.22, { type: 'bandpass', freq: 520, freqEnd: 240, Q: 1.1, gain: 0.2, attack: 0.03, wet: 0.4 });
+      this._thump(t, 125, 48, 0.14, 0.28);
+      this._noise(t + 0.14, 0.18, { type: 'bandpass', freq: 680, freqEnd: 320, Q: 1.2, gain: 0.16, attack: 0.02, wet: 0.4 });
+      this._thump(t + 0.18, 95, 38, 0.16, 0.32);
+      this._ring(t + 0.2, 1600, { ratios: [1, 2.4, 4.0], decay: 0.06, gain: 0.05 });
+      return;
+    }
+    const piece = ev?.attacker_start_type || 'pawn';
+    if (this._playSample([`move_${piece}`, 'move'], t, { gain: 0.7, wet: 0.35 })) return;
+    switch (piece) {
+      case 'pawn':
+        // Crisp light marble click-tap
+        this._ring(t, 2550 + Math.random() * 250, { ratios: [1, 2.35, 4.1], decay: 0.05, gain: 0.055, wet: 0.25 });
+        this._thump(t, 240, 125, 0.055, 0.15);
+        this._noise(t, 0.025, { type: 'highpass', freq: 2600, gain: 0.09, attack: 0.001, wet: 0.15 });
+        break;
+      case 'knight':
+        // Distinct double-beat horse hoof clip-clop
+        this._thump(t, 195, 88, 0.065, 0.24);
+        this._noise(t, 0.032, { type: 'bandpass', freq: 980, Q: 2.2, gain: 0.2, attack: 0.002, wet: 0.28 });
+        this._thump(t + 0.085, 165, 72, 0.07, 0.22);
+        this._noise(t + 0.085, 0.036, { type: 'bandpass', freq: 760, Q: 2.0, gain: 0.18, attack: 0.002, wet: 0.32 });
+        break;
+      case 'bishop':
+        // Smooth stone glide + soft warm sacred chime harmonic
+        this._noise(t, 0.14, { type: 'bandpass', freq: 1100, freqEnd: 1700, Q: 1.5, gain: 0.1, attack: 0.025, wet: 0.55 });
+        this._ring(t + 0.02, 659, { ratios: [1, 2.0, 3.0], decay: 0.32, gain: 0.045, wet: 0.7 });
+        this._thump(t + 0.03, 170, 95, 0.07, 0.12);
+        break;
+      case 'rook':
+        // Heavy grinding stone drag + deep tower thud
+        this._noise(t, 0.22, { type: 'lowpass', freq: 420, freqEnd: 190, Q: 1.0, gain: 0.28, attack: 0.03, wet: 0.45 });
+        this._noise(t, 0.18, { type: 'bandpass', freq: 620, freqEnd: 280, Q: 1.8, gain: 0.14, attack: 0.02, wet: 0.3 });
+        this._thump(t + 0.04, 92, 36, 0.2, 0.38);
+        break;
+      case 'queen':
+        // Silky swift glide + bright crystalline shimmer
+        this._noise(t, 0.16, { type: 'bandpass', freq: 1600, freqEnd: 3400, Q: 1.2, gain: 0.11, attack: 0.02, wet: 0.65 });
+        this._ring(t + 0.015, 1318, { ratios: [1, 1.5, 2.0, 3.0], decay: 0.28, gain: 0.045, wet: 0.75 });
+        this._thump(t + 0.02, 200, 110, 0.06, 0.11);
+        break;
+      case 'king':
+        // Regal double settle + low bronze pulse
+        this._thump(t, 118, 46, 0.16, 0.32);
+        this._thump(t + 0.09, 98, 40, 0.22, 0.34);
+        this._ring(t + 0.02, 220, { ratios: [1, 2.0, 2.98], decay: 0.45, gain: 0.05, wet: 0.6 });
+        this._noise(t, 0.08, { type: 'lowpass', freq: 520, gain: 0.16, wet: 0.35 });
+        break;
+      default:
+        this._noise(t, 0.07, { type: 'lowpass', freq: 700, gain: 0.16, wet: 0.3 });
+        this._thump(t, 140, 70, 0.08, 0.18);
+    }
   }
 
-  playWhoosh() {
-    const t = this._now();
-    if (t === null) return;
-    this._noise(t, 0.2, { type: 'bandpass', freq: 380, freqEnd: 2600, Q: 1.4, gain: 0.22, attack: 0.07, wet: 0.25 });
+  _profile(piece = 'pawn', isReveal = false) {
+    if (isReveal) {
+      return {
+        whoosh: [700, 4800, 1.0, 0.18, 0.26],
+        parry: [2080, [1, 1.5, 2.0, 2.75, 3.9], 1.1, 0.12],
+        hit: [115, 38, 0.28, 0.52, 1100, [1, 1.5, 2.4, 3.5]],
+        crack: [1250, 155, 48, 0.26, 0.56],
+        shatterPitch: 1.35,
+        step: [1100, 0.06, 0.065],
+      };
+    }
+    switch (piece) {
+      case 'knight': // Mounted lancer: heavy wind rush, jousting shield ping, deep charge
+        return {
+          whoosh: [260, 1650, 1.1, 0.26, 0.26],
+          parry: [1120, [1, 1.85, 2.6, 3.9], 0.65, 0.11],
+          hit: [118, 36, 0.28, 0.56, 520, [1, 2.2, 4.1]],
+          crack: [860, 135, 42, 0.28, 0.6],
+          shatterPitch: 0.9,
+          step: [650, 0.07, 0.14],
+        };
+      case 'bishop': // War priest: hollow bronze mace clang, resonant sacred toll
+        return {
+          whoosh: [520, 2350, 2.1, 0.2, 0.2],
+          parry: [920, [1, 1.5, 2.0, 2.98, 4.15], 1.05, 0.11],
+          hit: [142, 46, 0.26, 0.44, 524, [1, 1.5, 2.0, 3.0]],
+          crack: [1180, 165, 52, 0.24, 0.5],
+          shatterPitch: 1.15,
+          step: [820, 0.06, 0.06],
+        };
+      case 'rook': // Citadel warden: massive low war-hammer air roar, anvil clang, boulder crunch
+        return {
+          whoosh: [150, 680, 0.9, 0.32, 0.3],
+          parry: [410, [1, 1.62, 2.41, 3.55], 0.85, 0.14],
+          hit: [76, 24, 0.42, 0.68, 310, [1, 2.1, 3.7]],
+          crack: [540, 92, 28, 0.38, 0.7],
+          shatterPitch: 0.68,
+          step: [360, 0.09, 0.16],
+        };
+      case 'queen': // Sword maiden: razor-thin blade zip, singing high steel ring, crisp shards
+        return {
+          whoosh: [950, 5200, 1.6, 0.14, 0.24],
+          parry: [2380, [1, 1.42, 2.02, 2.66, 3.52], 1.25, 0.11],
+          hit: [145, 52, 0.2, 0.42, 1380, [1, 2.0, 2.95, 4.2]],
+          crack: [1480, 195, 68, 0.2, 0.48],
+          shatterPitch: 1.45,
+          step: [1350, 0.04, 0.055],
+        };
+      case 'king': // Monarch: towering broad-blade sweep, heavy royal bell clash, executioner drop
+        return {
+          whoosh: [195, 1180, 1.0, 0.3, 0.28],
+          parry: [610, [1, 1.5, 2.0, 2.76, 4.02], 1.35, 0.14],
+          hit: [88, 28, 0.44, 0.66, 392, [1, 2.0, 2.76, 4.1]],
+          crack: [700, 105, 32, 0.36, 0.68],
+          shatterPitch: 0.78,
+          step: [440, 0.08, 0.13],
+        };
+      default: // Pawn: quick light spear zip, tight wooden-shield boss clank
+        return {
+          whoosh: [740, 3900, 1.5, 0.11, 0.19],
+          parry: [1520, [1, 1.9, 2.8], 0.36, 0.085],
+          hit: [175, 66, 0.16, 0.36, 860, [1, 2.4, 4.2]],
+          crack: [1120, 210, 74, 0.17, 0.44],
+          shatterPitch: 1.2,
+          step: [980, 0.045, 0.06],
+        };
+    }
   }
 
-  playParry() {
+  playWhoosh(piece = 'pawn', isReveal = false) {
     const t = this._now();
     if (t === null) return;
-    this._noise(t, 0.025, { type: 'highpass', freq: 3200, gain: 0.35, attack: 0.001, wet: 0.5 });
-    this._ring(t, 1650 + Math.random() * 300, { ratios: [1, 1.47, 2.09, 2.56, 3.39], decay: 0.9, gain: 0.1 });
-    this._noise(t + 0.004, 0.12, { type: 'bandpass', freq: 5200, Q: 3, gain: 0.08, wet: 0.6 });
+    const [f0, f1, Q, dur, gain] = this._profile(piece, isReveal).whoosh;
+    this._noise(t, dur, { type: 'bandpass', freq: f0, freqEnd: f1, Q, gain, attack: dur * 0.32, wet: 0.3 });
+    if (piece === 'rook' || piece === 'king') {
+      this._thump(t, f0 * 0.65, f0 * 0.35, dur, 0.16);
+    } else if (piece === 'queen' || isReveal) {
+      this._ring(t + 0.02, isReveal ? 1560 : 1850, { ratios: [1, 2.1], decay: 0.14, gain: 0.028, wet: 0.5 });
+    }
   }
 
-  playHit(royal = false) {
+  playParry(piece = 'pawn', isReveal = false) {
     const t = this._now();
     if (t === null) return;
-    // Blade biting armour: crack, crunch, low body mass and a short dull ring
-    this._noise(t, 0.03, { type: 'highpass', freq: 2400, gain: 0.4, attack: 0.001, wet: 0.4 });
-    this._noise(t, 0.16, { type: 'bandpass', freq: 1500, freqEnd: 500, Q: 0.9, gain: 0.32, attack: 0.002 });
-    this._thump(t, royal ? 110 : 130, 42, royal ? 0.34 : 0.22, royal ? 0.55 : 0.42);
-    this._ring(t, 720 + Math.random() * 120, { ratios: [1, 2.76, 5.4], decay: 0.32, gain: 0.07 });
+    const [base, ratios, decay, gain] = this._profile(piece, isReveal).parry;
+    this._noise(t, 0.028, { type: 'highpass', freq: piece === 'rook' ? 1400 : 3000, gain: 0.34, attack: 0.001, wet: 0.5 });
+    this._ring(t, base + (Math.random() - 0.5) * 140, { ratios, decay, gain });
+    this._noise(t + 0.004, 0.12, { type: 'bandpass', freq: base * 2.4, Q: 2.8, gain: 0.075, wet: 0.6 });
+    if (piece === 'pawn') {
+      // Wood shield thud behind the steel boss clank
+      this._thump(t, 190, 95, 0.08, 0.28);
+    } else if (piece === 'rook' || piece === 'king') {
+      this._thump(t, 120, 48, 0.16, 0.32);
+    }
+  }
+
+  playHit(royal = false, piece = 'pawn', isReveal = false) {
+    const t = this._now();
+    if (t === null) return;
+    const [fFrom, fTo, dur, gain, ringF, ratios] = this._profile(piece, isReveal).hit;
+    this._noise(t, 0.03, { type: 'highpass', freq: piece === 'rook' ? 1300 : 2400, gain: 0.38, attack: 0.001, wet: 0.4 });
+    this._noise(t, 0.18, { type: 'bandpass', freq: ringF * 1.4, freqEnd: Math.max(180, ringF * 0.45), Q: 0.9, gain: 0.3, attack: 0.002 });
+    this._thump(t, royal ? fFrom * 0.85 : fFrom, fTo, royal ? dur * 1.35 : dur, royal ? Math.min(0.75, gain * 1.2) : gain);
+    this._ring(t, ringF + (Math.random() - 0.5) * 80, { ratios, decay: royal ? 0.65 : 0.34, gain: 0.085 });
   }
 
   playFall() {
@@ -223,10 +425,12 @@ class CombatAudio {
     this._thump(t + 0.22, 120, 50, 0.3, 0.3);
   }
 
-  playStep() {
+  playStep(piece = 'pawn', isReveal = false) {
     const t = this._now();
     if (t === null) return;
-    this._noise(t, 0.05, { type: 'lowpass', freq: 900, gain: 0.07, wet: 0.2 });
+    const [freq, dur, gain] = this._profile(piece, isReveal).step;
+    this._noise(t, dur, { type: 'lowpass', freq, gain, wet: 0.22 });
+    if (piece === 'rook' || piece === 'king') this._thump(t, 95, 42, 0.08, gain * 0.9);
   }
 
   // Shield boss slamming into armour: wood-and-iron thud, a short dull clank
@@ -329,31 +533,33 @@ class CombatAudio {
   }
 
   // The blow that breaks it: a sharp report and the deep crunch of the stone giving way
-  playCrack() {
+  playCrack(piece = 'pawn', isReveal = false) {
     const t = this._now();
     if (t === null) return;
-    this._noise(t, 0.025, { type: 'highpass', freq: 2000, gain: 0.6, attack: 0.001, wet: 0.7 });
-    this._noise(t + 0.004, 0.12, { type: 'bandpass', freq: 2400, freqEnd: 700, Q: 1.1, gain: 0.32, attack: 0.002 });
-    this._ring(t, 980 + Math.random() * 200, { ratios: [1, 2.6, 4.4], decay: 0.1, gain: 0.07 });
-    this._thump(t, 180, 55, 0.24, 0.55);
+    const [ringF, f0, f1, dur, gain] = this._profile(piece, isReveal).crack;
+    this._noise(t, 0.028, { type: 'highpass', freq: piece === 'rook' ? 1200 : 2000, gain: 0.58, attack: 0.001, wet: 0.7 });
+    this._noise(t + 0.004, 0.13, { type: 'bandpass', freq: ringF * 2.1, freqEnd: Math.max(220, ringF * 0.65), Q: 1.1, gain: 0.32, attack: 0.002 });
+    this._ring(t, ringF + (Math.random() - 0.5) * 140, { ratios: [1, 2.6, 4.4], decay: 0.12, gain: 0.075 });
+    this._thump(t, f0, f1, dur, gain);
   }
 
   // Stone bursting apart, then the fragments rain down and skitter across the board,
   // dense at first and thinning out (like a real cascade)
-  playShatter(royal = false) {
+  playShatter(royal = false, piece = 'pawn', isReveal = false) {
     const t = this._now();
     if (t === null) return;
-    this._thump(t, royal ? 95 : 120, 32, royal ? 0.8 : 0.5, royal ? 0.75 : 0.55);
-    this._noise(t, royal ? 0.7 : 0.45, { type: 'lowpass', freq: 520, gain: royal ? 0.45 : 0.34, attack: 0.003 });
-    this._noise(t, 0.2, { type: 'bandpass', freq: 1800, freqEnd: 600, Q: 0.8, gain: 0.25, attack: 0.002, wet: 0.6 });
+    const sp = this._profile(piece, isReveal).shatterPitch;
+    this._thump(t, (royal ? 95 : 120) * (0.7 + 0.3 * sp), 30, royal ? 0.8 : 0.5, royal ? 0.75 : 0.55);
+    this._noise(t, royal ? 0.7 : 0.45, { type: 'lowpass', freq: 520 * sp, gain: royal ? 0.45 : 0.34, attack: 0.003 });
+    this._noise(t, 0.2, { type: 'bandpass', freq: 1800 * sp, freqEnd: 600 * sp, Q: 0.8, gain: 0.25, attack: 0.002, wet: 0.6 });
     const count = royal ? 30 : 20;
     for (let i = 0; i < count; i++) {
       const k = i / count;
       const at = t + 0.05 + Math.pow(k, 1.7) * (royal ? 1.0 : 0.75) + Math.random() * 0.03;
       const g = (0.06 + Math.random() * 0.06) * (1 - 0.7 * k);
-      this._noise(at, 0.014 + Math.random() * 0.02, { type: 'bandpass', freq: 1800 + Math.random() * 4800, Q: 2.5, gain: g, attack: 0.001, wet: 0.5 });
+      this._noise(at, 0.014 + Math.random() * 0.02, { type: 'bandpass', freq: (1800 + Math.random() * 4800) * sp, Q: 2.5, gain: g, attack: 0.001, wet: 0.5 });
       if (Math.random() < 0.45) {
-        this._ring(at, 2200 + Math.random() * 2600, { ratios: [1, 2.3, 3.9], decay: 0.04 + Math.random() * 0.05, gain: g * 0.55, wet: 0.4 });
+        this._ring(at, (2200 + Math.random() * 2600) * sp, { ratios: [1, 2.3, 3.9], decay: 0.04 + Math.random() * 0.05, gain: g * 0.55, wet: 0.4 });
       }
     }
   }
@@ -374,20 +580,27 @@ class CombatAudio {
     this._thump(t, 70, 40, 0.5, 0.25);
   }
 
-  // Duel stages emitted by the DuelDirector
-  playStage(stage) {
+  // Duel stages emitted by the DuelDirector (tailored to the attacking piece)
+  playStage(stage, piece = 'pawn', isReveal = false) {
+    const t = this._now();
+    if (t !== null) {
+      const keys = isReveal ? [`${stage}_reveal`, `${stage}_${piece}`, stage] : [`${stage}_${piece}`, stage];
+      if (this._playSample(keys, t, { gain: stage === 'step' ? 0.5 : 0.8, wet: stage === 'shatter' || stage === 'royal-shatter' ? 0.7 : 0.45 })) {
+        return;
+      }
+    }
     switch (stage) {
-      case 'step': this.playStep(); break;
+      case 'step': this.playStep(piece, isReveal); break;
       case 'hoof': this.playHoof(); break;
       case 'bash': this.playBash(); break;
       case 'splinter': this.playSplinter(); break;
       case 'quake': this.playQuake(); break;
       case 'smite': this.playSmite(); break;
       case 'execute': this.playExecute(); break;
-      case 'whoosh': this.playWhoosh(); break;
-      case 'parry': this.playParry(); break;
-      case 'hit': this.playHit(false); break;
-      case 'royal-hit': this.playHit(true); break;
+      case 'whoosh': this.playWhoosh(piece, isReveal); break;
+      case 'parry': this.playParry(piece, isReveal); break;
+      case 'hit': this.playHit(false, piece, isReveal); break;
+      case 'royal-hit': this.playHit(true, piece, isReveal); break;
       case 'fall': this.playFall(); break;
       case 'clatter': this.playClatter(); break;
       case 'crown': this.playCrown(); break;
@@ -395,9 +608,9 @@ class CombatAudio {
       case 'land': this.playLand(); break;
       case 'slide': this.playSlide(); break;
       case 'knock': this.playKnock(); break;
-      case 'crack': this.playCrack(); break;
-      case 'shatter': this.playShatter(false); break;
-      case 'royal-shatter': this.playShatter(true); break;
+      case 'crack': this.playCrack(piece, isReveal); break;
+      case 'shatter': this.playShatter(false, piece, isReveal); break;
+      case 'royal-shatter': this.playShatter(true, piece, isReveal); break;
       case 'rubble': this.playRubble(); break;
       case 'tip': this.playTip(); break;
       default: break;
@@ -754,7 +967,7 @@ class HiddenQueen3DApp {
         return;
       }
 
-      this.audio.playMove();
+      this.audio.playMove(ev);
       this.viewPly = null;
       this.game = data;
       this.arena.syncHighlights(data, null);
@@ -766,7 +979,7 @@ class HiddenQueen3DApp {
       this.arena.startMoveAnimation(
         ev,
         data.grid,
-        (stage) => this.audio.playStage(stage),
+        (stage, piece, isReveal) => this.audio.playStage(stage, piece, isReveal),
         () => {
           if (ev.reveals_hidden_queen) this.audio.playReveal();
           if (ev.is_check) this.audio.playCheck();

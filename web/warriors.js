@@ -814,12 +814,120 @@ function buildHorse(mats, root) {
   return { rig, seat };
 }
 
+const gltfTemplates = new Map();
+let gltfLoadPromise = null;
+
 /**
- * Creates a marble statue warrior for a chess piece.
+ * Loads optional sculpted glTF warrior models listed in /static/models/manifest.json.
+ * Manifest format:
+ *   { "pawn": { "file": "pawn.glb", "scale": 1.0, "yaw": 0, "keepMaterials": false }, ... }
+ * Missing or empty manifests silently keep the built-in procedural IK statue warriors.
+ */
+export function loadWarriorModels() {
+  if (gltfLoadPromise) return gltfLoadPromise;
+  gltfLoadPromise = (async () => {
+    let manifest;
+    try {
+      const res = await fetch('/static/models/manifest.json');
+      if (!res.ok) return 0;
+      manifest = await res.json();
+    } catch {
+      return 0;
+    }
+    const entries = Object.entries(manifest || {}).filter(([k, v]) => KITS[k] && v && typeof v.file === 'string');
+    if (!entries.length) return 0;
+    const { GLTFLoader } = await import('/static/vendor/loaders/GLTFLoader.js');
+    const loader = new GLTFLoader();
+    let loaded = 0;
+    await Promise.all(entries.map(async ([type, spec]) => {
+      try {
+        const gltf = await loader.loadAsync(`/static/models/${spec.file}`);
+        const root = gltf.scene;
+        root.updateMatrixWorld(true);
+        const box = new THREE.Box3().setFromObject(root);
+        const size = box.getSize(new THREE.Vector3());
+        const center = box.getCenter(new THREE.Vector3());
+        const targetH = KITS[type].mounted ? 1.04 : 0.98 * KITS[type].scale;
+        const autoScale = size.y > 1e-4 ? targetH / size.y : 1;
+        const finalScale = autoScale * (Number(spec.scale) || 1);
+        root.scale.setScalar(finalScale);
+        root.position.set(-center.x * finalScale, -box.min.y * finalScale, -center.z * finalScale);
+        if (spec.yaw) root.rotation.y = Number(spec.yaw);
+        gltfTemplates.set(type, { scene: root, clips: gltf.animations || [], keepMaterials: Boolean(spec.keepMaterials), height: targetH });
+        loaded += 1;
+      } catch (err) {
+        console.warn(`Warrior glTF model failed for ${type}:`, spec.file, err);
+      }
+    }));
+    return loaded;
+  })();
+  return gltfLoadPromise;
+}
+
+function createGltfWarrior(type, color, lib, tpl) {
+  const mats = makeMaterials(color, lib);
+  const group = new THREE.Group();
+  group.name = `${color}-${type}-warrior-gltf`;
+  const model = tpl.scene.clone(true);
+  model.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = true;
+    o.receiveShadow = true;
+    if (tpl.keepMaterials) {
+      if (o.material?.clone) o.material = o.material.clone();
+    } else {
+      o.material = mats.body;
+    }
+  });
+  group.add(model);
+  // Minimal weapon anchor so duel contact/motion-blur helpers work uniformly with glTF models
+  const weapon = new THREE.Object3D();
+  weapon.position.set(-0.18, tpl.height * 0.58, 0.28);
+  weapon.userData = { strike: tpl.height * 0.25, tip: tpl.height * 0.38 };
+  group.add(weapon);
+  const bodyPivot = new THREE.Object3D();
+  const rig = {
+    root: model,
+    weapon,
+    shield: null,
+    pelvis: bodyPivot,
+    apply(pose) {
+      if (!pose) return;
+      model.rotation.x = (pose.lean || 0) * 0.6;
+      model.rotation.y = (pose.twist || 0) * 0.6;
+      weapon.position.set(-0.18, tpl.height * 0.58 + (pose.lean || 0) * 0.08, 0.28 + Math.max(0, pose.lean || 0) * 0.16);
+    },
+  };
+  group.userData = {
+    pieceType: type,
+    color,
+    warrior: true,
+    gltf: true,
+    rig,
+    horse: null,
+    fadeMaterials: tpl.keepMaterials ? [] : [mats.body, mats.gold, mats.slit, mats.cloak],
+    steel: mats.steel,
+    height: tpl.height,
+  };
+  if (tpl.keepMaterials) {
+    const unique = new Set();
+    model.traverse((o) => {
+      if (o.isMesh && o.material) unique.add(o.material);
+    });
+    group.userData.fadeMaterials = [...unique];
+  }
+  return group;
+}
+
+/**
+ * Creates a marble statue warrior for a chess piece. Uses an installed glTF model from
+ * /static/models/ when available, otherwise falls back to the procedural IK statue rig.
  * @returns {THREE.Group} origin on the ground, facing +Z. userData: { pieceType, color, warrior,
  *   rig (WarriorRig), horse (HorseRig|null), fadeMaterials, height }
  */
 export function createWarrior(type, color, lib) {
+  const tpl = gltfTemplates.get(type);
+  if (tpl) return createGltfWarrior(type, color, lib, tpl);
   const kit = KITS[type] || KITS.pawn;
   const mats = makeMaterials(color, lib);
   const group = new THREE.Group();

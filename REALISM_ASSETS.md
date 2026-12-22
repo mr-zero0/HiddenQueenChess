@@ -50,8 +50,73 @@ In `web/textures/manifest.json`, the `environment` entry has:
   marble and gold look too bright, raise it if too dark).
 - `"rotation"`: turns the lighting photo around the hall, in radians (for example `1.57`).
 
-## Optional, bigger upgrade (not done)
+## Optional, bigger upgrade: sculpted warrior models (glTF)
 
-A photo-scanned chess set would replace the hand-built pieces. Poly Haven
-(https://polyhaven.com/models) lists free CC0 models; check whether a chess set is available
-there. Using one needs extra code to load and map its pieces, so ask before relying on it.
+Replacing the procedurally built warrior bodies in `web/warriors.js` with real sculpted,
+rigged medieval character models is the biggest visual leap left. Weapons, marble materials,
+contact shadows and shattering physics can stay as they are.
+
+Free sources (download in a normal browser, then place `.glb`/`.gltf` files in `web/models/`):
+
+| Source | Page | Notes |
+|---|---|---|
+| Quaternius — Ultimate Animated Character / Medieval Pack | https://quaternius.com/packs/ultimatemodularwomen.html and https://quaternius.com/index.html | **CC0**, clean low/mid-poly rigged glTF models |
+| KayKit — Medieval Hexagon / Adventurers | https://kaylousberg.itch.io/ | **CC0**, glTF medieval characters & props |
+| Adobe Mixamo (free account required) | https://www.mixamo.com/ | Rigged medieval knights/paladins/warriors + ready-made sword/spear/shield animations (export `.fbx` and convert to `.glb` in Blender) |
+| Sketchfab (filter: **Downloadable** + **CC0** / **CC-BY**) | https://sketchfab.com/search?features=downloadable&licenses=7c23a1ba438d4306920229c12afcb5f9&q=medieval+knight&type=models | Realistic sculpted knight/warrior armour in glTF |
+| Poly Haven Models | https://polyhaven.com/models | **CC0** photo-scanned props (check for chess sets / statues) |
+
+Recommended file targets once downloaded:
+- `web/models/pawn.glb` (footman / spearman)
+- `web/models/knight.glb` (mounted or armoured knight)
+- `web/models/bishop.glb` (cleric / war priest)
+- `web/models/rook.glb` (heavy tower guard)
+- `web/models/queen.glb` (sword maiden / royal warrior)
+- `web/models/king.glb` (crowned king)
+
+Note: `GLTFLoader` (`web/vendor/loaders/GLTFLoader.js`) and `loadWarriorModels()` in
+`web/warriors.js` are already wired up! After placing `.glb` files in `web/models/`, add them
+to `web/models/manifest.json`, for example:
+
+```json
+{
+  "pawn": { "file": "pawn.glb", "scale": 1.0, "yaw": 0, "keepMaterials": false },
+  "knight": { "file": "knight.glb", "scale": 1.0, "yaw": 0, "keepMaterials": false }
+}
+```
+
+Any piece omitted from `web/models/manifest.json` automatically keeps its built-in procedural
+two-bone IK marble statue warrior.
+
+## Optional: real recorded sound effects
+
+The fight sounds in `web/app.js` (`CombatAudio`) are currently synthesised with Web Audio.
+Adding real recorded SFX (CC0 / royalty-free) makes steel clashes, shattering marble, and
+stone-hall footsteps much more convincing.
+
+Free sources (download in a normal browser, convert to `.mp3`/`.ogg` and place in `web/audio/`):
+
+| Sound category | Suggested target files | Free sources |
+|---|---|---|
+| Sword / steel clashes & parries | `parry_01.ogg`, `parry_02.ogg`, `slash_01.ogg` | https://freesound.org/search/?q=sword+clash&f=license%3A%22Creative+Commons+0%22 |
+| Stone cracking / marble shatter / rubble | `crack.ogg`, `shatter.ogg`, `rubble.ogg` | https://freesound.org/search/?q=stone+shatter&f=license%3A%22Creative+Commons+0%22 |
+| Heavy footsteps / armour clatter | `step_stone.ogg`, `armour_fall.ogg` | https://freesound.org/search/?q=armor+footsteps+stone&f=license%3A%22Creative+Commons+0%22 |
+| Horse gallop on stone | `gallop.ogg` | https://freesound.org/search/?q=horse+gallop+stone&f=license%3A%22Creative+Commons+0%22 |
+| Castle hall reverb impulse response (IR) | `hall_ir.wav` | https://freesound.org/search/?q=stone+hall+impulse+response&f=license%3A%22Creative+Commons+0%22 |
+| General CC0 RPG / Impact SFX bundles | — | https://kenney.nl/assets/impact-sounds and https://kenney.nl/assets/rpg-audio |
+| OpenGameArt CC0 SFX | — | https://opengameart.org/art-search-advanced?keys=sword+stone&field_art_licenses_tid%5B%5D=17981 |
+| Sonniss GDC Game Audio Bundle (annual free pack) | — | https://sonniss.com/gameaudiogdc |
+
+`CombatAudio` in `web/app.js` already loads optional recorded samples and a stone-hall reverb
+impulse response from `web/audio/manifest.json` (falling back seamlessly to per-piece Web Audio
+synthesis whenever a key is missing):
+
+```json
+{
+  "hallIr": "hall_ir.wav",
+  "parry": ["parry_01.ogg", "parry_02.ogg"],
+  "parry_queen": "queen_parry.ogg",
+  "shatter": "shatter.ogg",
+  "move_knight": "gallop.ogg"
+}
+```

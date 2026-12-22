@@ -29,6 +29,20 @@ ASSETS_DIR = os.path.join(BASE_DIR, "assets")
 
 app = FastAPI(title="Hidden Queen Chess")
 
+
+@app.middleware("http")
+async def revalidate_web_assets(request: Request, call_next):
+    """Ensure browsers revalidate HTML/JS/CSS/manifest so updates appear on normal refresh."""
+    response = await call_next(request)
+    path = request.url.path
+    if path == "/" or (
+        path.startswith("/static/")
+        and path.endswith((".js", ".css", ".html", ".json"))
+    ):
+        response.headers.setdefault("Cache-Control", "no-cache")
+    return response
+
+
 if os.path.isdir(ASSETS_DIR):
     app.mount("/assets", StaticFiles(directory=ASSETS_DIR), name="assets")
 if os.path.isdir(WEB_DIR):

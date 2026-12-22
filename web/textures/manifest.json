@@ -1,1 +1,40 @@
-{}
+{
+  "whiteMarble": {
+    "map": "whiteMarble/color.jpg",
+    "normalMap": "whiteMarble/normal.jpg",
+    "roughnessMap": "whiteMarble/roughness.jpg"
+  },
+  "blackMarble": {
+    "map": "blackMarble/color.jpg",
+    "normalMap": "blackMarble/normal.jpg",
+    "roughnessMap": "blackMarble/roughness.jpg"
+  },
+  "frameMarble": {
+    "map": "frameMarble/color.jpg",
+    "normalMap": "frameMarble/normal.jpg",
+    "roughnessMap": "frameMarble/roughness.jpg"
+  },
+  "gold": {
+    "normalMap": "gold/normal.jpg",
+    "roughnessMap": "gold/roughness.jpg"
+  },
+  "floorStone": {
+    "map": "floorStone/color.jpg",
+    "normalMap": "floorStone/normal.jpg",
+    "roughnessMap": "floorStone/roughness.jpg"
+  },
+  "wallStone": {
+    "map": "wallStone/color.jpg",
+    "normalMap": "wallStone/normal.jpg",
+    "roughnessMap": "wallStone/roughness.jpg"
+  },
+  "bannerFabric": {
+    "map": "bannerFabric/color.jpg",
+    "normalMap": "bannerFabric/normal.jpg",
+    "roughnessMap": "bannerFabric/roughness.jpg"
+  },
+  "environment": {
+    "file": "env/castle.exr",
+    "intensity": 0.7
+  }
+}

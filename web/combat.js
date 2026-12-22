@@ -969,6 +969,9 @@ export const CinematicShader = {
     uFar: { value: 90 },
     uTexel: { value: null },
     uMaxBlur: { value: 7 },
+    // brief directional shutter blur during fast weapon swings
+    uMotionBlur: { value: 0 },
+    uBlurDir: { value: new THREE.Vector2(1, 0) },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -991,6 +994,8 @@ export const CinematicShader = {
     uniform float uFar;
     uniform vec2 uTexel;
     uniform float uMaxBlur;
+    uniform float uMotionBlur;
+    uniform vec2 uBlurDir;
     varying vec2 vUv;
     float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
     // circle of confusion (0 = in focus, 1 = maximum blur) from the scene depth
@@ -1028,6 +1033,17 @@ export const CinematicShader = {
           texture2D(tDiffuse, vUv).g,
           texture2D(tDiffuse, vUv - off).b
         );
+      }
+      if (uMotionBlur > 0.005) {
+        vec2 mStep = uBlurDir * uMotionBlur * 0.018;
+        vec3 mAcc = col * 0.28;
+        mAcc += (texture2D(tDiffuse, clamp(vUv + mStep * 0.35, 0.0, 1.0)).rgb
+               + texture2D(tDiffuse, clamp(vUv - mStep * 0.35, 0.0, 1.0)).rgb) * 0.18;
+        mAcc += (texture2D(tDiffuse, clamp(vUv + mStep * 0.75, 0.0, 1.0)).rgb
+               + texture2D(tDiffuse, clamp(vUv - mStep * 0.75, 0.0, 1.0)).rgb) * 0.12;
+        mAcc += (texture2D(tDiffuse, clamp(vUv + mStep * 1.15, 0.0, 1.0)).rgb
+               + texture2D(tDiffuse, clamp(vUv - mStep * 1.15, 0.0, 1.0)).rgb) * 0.06;
+        col = mAcc;
       }
       float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
       vec3 graded = col;

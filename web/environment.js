@@ -433,10 +433,12 @@ export class ThroneHall {
     this._buildTorches();
     this._buildBanners();
     this._buildWindowLight();
+    this._buildAmbientOcclusion();
     this._buildMotes();
 
     scene.add(this._group);
     this.setFocus(0);
+    this.setAtmosphere({ godRays: !this.low, ao: !this.low });
   }
 
   get group() {
@@ -1175,19 +1177,182 @@ export class ThroneHall {
     const poolMesh = this._mesh(mergeGeometries(pools), this.poolMat, { name: 'hall-moon-pools' });
     poolMesh.renderOrder = 1;
 
+    this._enhancedShafts = [];
+    this.rayHaloMat = this._own(additiveShader({
+      vertexShader: RAY_VERT,
+      fragmentShader: RAY_FRAG,
+      uniforms: { uTime: this._shared.uTime, uIntensity: { value: 0.24 }, uColor: { value: new THREE.Color(0.48, 0.64, 0.96) } },
+      side: THREE.DoubleSide,
+    }));
+    this.rayHaloMat.uniforms.uTime = this._shared.uTime;
+    this._rayHaloBase = 0.24;
+    this._godRaysOn = !this.low;
+    this._aoOn = !this.low;
+
     if (this.low) return;
     for (const s of this._shafts) {
       const len = s.a.distanceTo(s.b);
+      const mid = s.a.clone().add(s.b).multiplyScalar(0.5);
+      const quat = new THREE.Quaternion().setFromUnitVectors(new V3(0, 1, 0), s.a.clone().sub(s.b).normalize());
+
       const g = new THREE.CylinderGeometry(s.rTop, s.rBottom, len, 18, 1, true);
       const mesh = new THREE.Mesh(g, this.rayMat);
-      mesh.position.copy(s.a).add(s.b).multiplyScalar(0.5);
-      mesh.quaternion.setFromUnitVectors(new V3(0, 1, 0), s.a.clone().sub(s.b).normalize());
+      mesh.position.copy(mid);
+      mesh.quaternion.copy(quat);
       mesh.updateMatrix();
       mesh.matrixAutoUpdate = false;
       mesh.renderOrder = 4;
       mesh.name = 'hall-godray';
       this._group.add(mesh);
+
+      // Soft outer volumetric halo layer for richer window beams on high quality levels
+      const hg = new THREE.CylinderGeometry(s.rTop * 1.45, s.rBottom * 1.65, len * 1.02, 16, 1, true);
+      const halo = new THREE.Mesh(hg, this.rayHaloMat);
+      halo.position.copy(mid);
+      halo.quaternion.copy(quat);
+      halo.updateMatrix();
+      halo.matrixAutoUpdate = false;
+      halo.renderOrder = 3;
+      halo.name = 'hall-godray-halo';
+      this._group.add(halo);
+      this._enhancedShafts.push(mesh, halo);
     }
+  }
+
+  /* ------------------------------ hall ambient occlusion ------------------------------ */
+
+  _makeAoTextures() {
+    // 1D soft edge-falloff strip (dark along v=0 wall/step seam, fades out to v=1)
+    const strip = document.createElement('canvas');
+    strip.width = 4;
+    strip.height = 64;
+    const sc = strip.getContext('2d');
+    const sg = sc.createLinearGradient(0, 0, 0, 64);
+    sg.addColorStop(0, 'rgba(6,4,3,0.68)');
+    sg.addColorStop(0.28, 'rgba(6,4,3,0.34)');
+    sg.addColorStop(0.65, 'rgba(6,4,3,0.10)');
+    sg.addColorStop(1, 'rgba(6,4,3,0)');
+    sc.fillStyle = sg;
+    sc.fillRect(0, 0, 4, 64);
+    const stripTex = new THREE.CanvasTexture(strip);
+    this._textures.push(stripTex);
+
+    // Radial soft crease disc for column plinth bases
+    const rad = document.createElement('canvas');
+    rad.width = 64;
+    rad.height = 64;
+    const rc = rad.getContext('2d');
+    const rg = rc.createRadialGradient(32, 32, 10, 32, 32, 32);
+    rg.addColorStop(0, 'rgba(6,4,3,0.62)');
+    rg.addColorStop(0.48, 'rgba(6,4,3,0.38)');
+    rg.addColorStop(0.8, 'rgba(6,4,3,0.10)');
+    rg.addColorStop(1, 'rgba(6,4,3,0)');
+    rc.fillStyle = rg;
+    rc.fillRect(0, 0, 64, 64);
+    const radTex = new THREE.CanvasTexture(rad);
+    this._textures.push(radTex);
+    return { stripTex, radTex };
+  }
+
+  _buildAmbientOcclusion() {
+    const F = HALL_FLOOR_Y;
+    const { stripTex, radTex } = this._makeAoTextures();
+    this._aoGroup = new THREE.Group();
+    this._aoGroup.name = 'hall-ao';
+
+    const stripMat = this._own(new THREE.MeshBasicMaterial({
+      map: stripTex,
+      transparent: true,
+      opacity: 0.85,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    }));
+    const radMat = this._own(new THREE.MeshBasicMaterial({
+      map: radTex,
+      transparent: true,
+      opacity: 0.8,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    }));
+
+    const strips = [];
+    // Add a flat horizontal AO strip lying on y, dark along z=0 and fading outward toward +Z before rotation.
+    // (Canvas y=0 maps to uv.y=1 with flipY=true; after rotateX(-PI/2), uv.y=1 sits at -Z.)
+    const addEdge = (len, width, x, y, z, rotY) => {
+      const g = new THREE.PlaneGeometry(len, width);
+      g.rotateX(-Math.PI / 2);
+      g.translate(0, 0, width / 2);
+      g.rotateY(rotY);
+      g.translate(x, y, z);
+      strips.push(bake(g));
+    };
+
+    const addRectLoop = (halfX, halfZ, y, width) => {
+      addEdge(halfX * 2 + width, width, 0, y, halfZ, 0);
+      addEdge(halfX * 2 + width, width, 0, y, -halfZ, Math.PI);
+      addEdge(halfZ * 2 + width, width, halfX, y, 0, Math.PI / 2);
+      addEdge(halfZ * 2 + width, width, -halfX, y, 0, -Math.PI / 2);
+    };
+
+    // Perimeter wall-to-floor seams (extend inward from ±HX / ±HZ)
+    addEdge(2 * HX, 2.6, 0, F + 0.006, -HZ + 0.02, 0);
+    addEdge(2 * HX, 2.6, 0, F + 0.006, HZ - 0.02, Math.PI);
+    addEdge(2 * HZ, 2.6, -HX + 0.02, F + 0.006, 0, Math.PI / 2);
+    addEdge(2 * HZ, 2.6, HX - 0.02, F + 0.006, 0, -Math.PI / 2);
+
+    // Stepped dais outer seams
+    addRectLoop(8.0, 8.0, F + 0.007, 1.35);
+    addRectLoop(6.5, 6.5, (F + DAIS_TOP_Y) / 2 + 0.007, 1.05);
+    // Board plinth contact crease on the dais top
+    addRectLoop(4.85, 4.85, DAIS_TOP_Y + 0.007, 0.72);
+
+    // Throne platform step seams (extend outward from front & sides)
+    const steps = [
+      { w: 10, front: -14.4, y: F + 0.007 },
+      { w: 8.2, front: -15.6, y: F + 0.307 },
+      { w: 6.6, front: -16.8, y: F + 0.607 },
+    ];
+    for (const st of steps) {
+      addEdge(st.w + 0.8, 0.9, 0, st.y, st.front, 0);
+      addEdge(st.front + HZ, 0.75, -st.w / 2, st.y, (st.front - HZ) / 2, -Math.PI / 2);
+      addEdge(st.front + HZ, 0.75, st.w / 2, st.y, (st.front - HZ) / 2, Math.PI / 2);
+    }
+
+    const stripMesh = new THREE.Mesh(mergeGeometries(strips), stripMat);
+    stripMesh.name = 'hall-ao-strips';
+    stripMesh.renderOrder = 2;
+    this._aoGroup.add(stripMesh);
+
+    // Column plinth base darkening discs along all four walls
+    const discs = [];
+    const addDisc = (x, z, size = 2.65) => {
+      const g = new THREE.PlaneGeometry(size, size);
+      g.rotateX(-Math.PI / 2);
+      g.translate(x, F + 0.008, z);
+      discs.push(bake(g));
+    };
+    const sideZs = [-21, -15, -9, -3, 3, 9, 15, 21];
+    for (const z of sideZs) {
+      addDisc(-HX + PANEL_D, z);
+      addDisc(HX - PANEL_D, z);
+    }
+    for (const x of [-12, -6, 6, 12]) {
+      addDisc(x, -HZ + PANEL_D);
+      addDisc(x, HZ - PANEL_D);
+    }
+    addDisc(0, HZ - PANEL_D);
+
+    const discMesh = new THREE.Mesh(mergeGeometries(discs), radMat);
+    discMesh.name = 'hall-ao-columns';
+    discMesh.renderOrder = 2;
+    this._aoGroup.add(discMesh);
+
+    this._aoMaterials = [stripMat, radMat];
+    this._group.add(this._aoGroup);
   }
 
   /* --------------------------------- dust --------------------------------- */
@@ -1281,12 +1446,23 @@ export class ThroneHall {
     for (const light of this._lights) light.visible = Boolean(on);
   }
 
+  // Quality hook: layered volumetric god rays and hall contact AO only run on higher tiers.
+  setAtmosphere({ godRays = true, ao = true } = {}) {
+    this._godRaysOn = Boolean(godRays);
+    this._aoOn = Boolean(ao);
+    for (const m of this._enhancedShafts || []) m.visible = this._godRaysOn;
+    if (this._aoGroup) this._aoGroup.visible = this._aoOn;
+    this._moteBase = this._godRaysOn ? 1.55 : 0.9;
+    this.setFocus(this._focus);
+  }
+
   setFocus(f) {
     this._focus = THREE.MathUtils.clamp(Number(f) || 0, 0, 1);
     const k = 1 - FOCUS_DIM * this._focus;
     this.glowMat.uniforms.uIntensity.value = k;
     this.flameMat.uniforms.uIntensity.value = 1 - 0.35 * this._focus;
-    this.rayMat.uniforms.uIntensity.value = this._rayBase * k;
+    this.rayMat.uniforms.uIntensity.value = this._rayBase * k * (this._godRaysOn ? 1.28 : 0.0);
+    if (this.rayHaloMat) this.rayHaloMat.uniforms.uIntensity.value = this._rayHaloBase * k * (this._godRaysOn ? 1.0 : 0.0);
     this.poolMat.uniforms.uIntensity.value = this._poolBase * k;
     this.moteMat.uniforms.uIntensity.value = this._moteBase * k;
     this.glassMat.color.copy(this._glassBase).multiplyScalar(1 - 0.5 * this._focus);

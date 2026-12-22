@@ -635,15 +635,6 @@ const PIECE_THEMES = [
   { id: 'frost', label: 'Pieces: Frost' },
 ];
 
-const PIECE_NAMES = {
-  pawn: 'Footman (Pawn)',
-  rook: 'Citadel Warden (Rook)',
-  knight: 'Cavalry Lancer (Knight)',
-  bishop: 'Battle Templar (Bishop)',
-  queen: 'Warrior Queen',
-  king: 'Warlord King',
-};
-
 function sqToAlg(r, c) {
   return `${String.fromCharCode(97 + c)}${8 - r}`;
 }
@@ -686,7 +677,6 @@ class HiddenQueen3DApp {
     this.els = {
       arena3d: $('arena3d'),
       calloutLayer: $('calloutLayer'),
-      pieceTooltip: $('pieceTooltip'),
       statusBanner: $('statusBanner'),
       topHud: $('topHud'),
       bottomHud: $('bottomHud'),
@@ -1248,27 +1238,6 @@ class HiddenQueen3DApp {
 
   handleSquareHover(sq) {
     this.arena.setCandidateHover(sq);
-    const disp = this.getDisplayState();
-    if (!disp || !sq) {
-      this.els.pieceTooltip.classList.add('hidden');
-      return;
-    }
-    const p = disp.grid[sq.row][sq.col];
-    if (!p) {
-      this.els.pieceTooltip.classList.add('hidden');
-      return;
-    }
-    const hqSelectRank = disp.state === 'SELECT_WHITE_HQ' ? 6 : disp.state === 'SELECT_BLACK_HQ' ? 1 : -1;
-    if (!disp._isReviewing && hqSelectRank === sq.row && p.display_type === 'pawn') {
-      this.els.pieceTooltip.textContent = `★ Tap to crown ${sqToAlg(sq.row, sq.col)} as Hidden Queen`;
-      this.els.pieceTooltip.classList.remove('hidden');
-      return;
-    }
-    const colorLabel = p.color === 'white' ? 'White' : 'Black';
-    const typeLabel = PIECE_NAMES[p.display_type] || p.display_type;
-    const hqTag = p.show_hq_badge ? ' ★ Hidden Queen' : p.is_revealed_hq ? ' (Revealed HQ)' : '';
-    this.els.pieceTooltip.textContent = `${colorLabel} ${typeLabel}${hqTag} • ${sqToAlg(sq.row, sq.col)}`;
-    this.els.pieceTooltip.classList.remove('hidden');
   }
 
   canDragFrom(r, c) {
